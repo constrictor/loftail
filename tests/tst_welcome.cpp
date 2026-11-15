@@ -28,15 +28,18 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QSet>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include "ConfigReset.h"
 #include "HostBookmarkStore.h"
 #include "MainWindow.h"
+#include "SerialProfileStore.h"
 #include "TabLabels.h"
 #include "WelcomeView.h"
 
@@ -119,6 +122,14 @@ private slots:
     // UNGATED since M28: telnet and discovery need no optional dependency, so a build without
     // libssh2 still opens remote logs and keeps the section that lists them.
     void aRememberedRemoteLogIsARowAndASavedHostWithNoneIsAnother();
+    // The serial section (SPEC.md §3). The page is driven directly with rows, because what
+    // is plugged in cannot be faked — the enumeration is QSerialPortInfo's — and the rows'
+    // own content is serialEntriesFor()'s, pinned in tst_serialdevices.
+    void theSerialSectionIsThereOnlyWhileADeviceIs();
+    void aSerialRowOpensItsDeviceByActivationAndByReturn();
+    void theSerialSettingsButtonAsksForTheSettings();
+    void aDevicePluggedInAboveTheSelectionLeavesTheSelectionOnItsDevice();
+    void theDevicePollRunsOnlyWhileTheWelcomePageIsUp();
 };
 
 void TestWelcome::initTestCase()
@@ -141,6 +152,8 @@ void TestWelcome::init()
     // isolated XDG_CONFIG_HOME in main() puts under the temporary tree — so it has to be
     // cleared here too, or a case that saves a host leaves it for every case after it.
     QFile::remove(HostBookmarkStore(HostBookmarkStore::defaultDir()).filePath());
+    // And serial.json, whose remembered logs the welcome page lists.
+    QFile::remove(SerialProfileStore(SerialProfileStore::defaultDir()).filePath());
 }
 
 void TestWelcome::anEmptyWindowShowsTheWelcomeScreenAndALogReplacesIt()
@@ -488,6 +501,122 @@ void TestWelcome::aRememberedRemoteLogIsARowAndASavedHostWithNoneIsAnother()
 // (theRemotesSectionIsAbsentWithoutSsh went with the gate: since M28 the section is present in
 // every build, because a build without libssh2 still opens logs over telnet and on discovered
 // telnet devices.)
+
+namespace {
+WelcomeView::Entry serialRow(const QString &device, const QString &path, const QString &label)
+{
+    WelcomeView::Entry e;
+    e.label = label;
+    e.tooltip = QStringLiteral("serial://%1%2").arg(device, path);
+    e.deviceId = device;
+    e.path = path;
+    return e;
+}
+} // namespace
+
+// Only while a device is: the user's ruling. A section that could only say "nothing plugged
+// in" is read once and holds its space for the session.
+void TestWelcome::theSerialSectionIsThereOnlyWhileADeviceIs()
+{
+    WelcomeView view;
+    auto *section = view.findChild<QWidget *>(QStringLiteral("welcomeSerialSection"));
+    auto *list = view.findChild<QListWidget *>(QStringLiteral("welcomeSerialList"));
+    QVERIFY(section && list);
+    QVERIFY(section->isHidden());
+
+    view.setSerial({serialRow(QStringLiteral("dev-a"), QStringLiteral("/var/log/app.log"),
+                              QStringLiteral("Board (ttyUSB0): /var/log/app.log")),
+                    serialRow(QStringLiteral("dev-b"), QString(),
+                              QStringLiteral("Other & Co (ttyACM0)..."))});
+    QVERIFY(!section->isHidden());
+    QCOMPARE(rowLabels(list), QStringList({QStringLiteral("Board (ttyUSB0): /var/log/app.log"),
+                                           QStringLiteral("Other & Co (ttyACM0)...")}));
+    QCOMPARE(list->item(0)->toolTip(), QStringLiteral("serial://dev-a/var/log/app.log"));
+
+    view.setSerial({});
+    QVERIFY(section->isHidden());
+}
+
+void TestWelcome::aSerialRowOpensItsDeviceByActivationAndByReturn()
+{
+    WelcomeView view;
+    view.resize(900, 900);
+    view.setSerial({serialRow(QStringLiteral("dev-a"), QStringLiteral("/var/log/app.log"),
+                              QStringLiteral("Board: /var/log/app.log")),
+                    serialRow(QStringLiteral("dev-b"), QString(), QStringLiteral("Other..."))});
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto *list = view.findChild<QListWidget *>(QStringLiteral("welcomeSerialList"));
+    QSignalSpy spy(&view, &WelcomeView::serialActivated);
+
+    // itemActivated, the signal a double-click is — activatingARecentRowOpensThatLog's form.
+    emit list->itemActivated(list->item(0));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("dev-a"));
+    QCOMPARE(spy.at(0).at(1).toString(), QStringLiteral("/var/log/app.log"));
+
+    // Return, the one keyboard path on every platform (see WelcomeView::eventFilter()); an
+    // empty path is a device with nothing remembered on it, and asks for the form.
+    list->setCurrentRow(1);
+    list->setFocus();
+    QTest::keyClick(list, Qt::Key_Return);
+    QCOMPARE(spy.count(), 2);
+    QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("dev-b"));
+    QVERIFY(spy.at(1).at(1).toString().isEmpty());
+}
+
+void TestWelcome::theSerialSettingsButtonAsksForTheSettings()
+{
+    WelcomeView view;
+    view.setSerial({serialRow(QStringLiteral("dev-a"), QString(), QStringLiteral("Board..."))});
+    auto *button = view.findChild<QPushButton *>(QStringLiteral("welcomeSerialSettings"));
+    QVERIFY(button);
+    QSignalSpy spy(&view, &WelcomeView::serialSettingsRequested);
+    button->click();
+    QCOMPARE(spy.count(), 1);
+}
+
+// The list is rebuilt WHILE ON SCREEN, as boards come and go. A board plugged in above the
+// one the reader picked must not move the pick onto a different board under a still pointer.
+void TestWelcome::aDevicePluggedInAboveTheSelectionLeavesTheSelectionOnItsDevice()
+{
+    WelcomeView view;
+    const auto b = serialRow(QStringLiteral("dev-b"), QStringLiteral("/x.log"),
+                             QStringLiteral("B: /x.log"));
+    view.setSerial({b});
+    auto *list = view.findChild<QListWidget *>(QStringLiteral("welcomeSerialList"));
+    list->setCurrentRow(0);
+    QVERIFY(list->currentItem()->isSelected());
+
+    view.setSerial({serialRow(QStringLiteral("dev-a"), QString(), QStringLiteral("A...")), b});
+    QVERIFY(list->currentItem());
+    QCOMPARE(list->currentRow(), 1);
+    QVERIFY(list->currentItem()->isSelected());
+    QCOMPARE(list->selectedItems().size(), 1);
+}
+
+// The first timer in the window that runs with nothing open, so it must run at no other
+// time: behind open tabs it would be a hardware poll for a page nobody can see.
+void TestWelcome::theDevicePollRunsOnlyWhileTheWelcomePageIsUp()
+{
+#if !defined(LOFTAIL_HAVE_SERIAL)
+    QSKIP("serial support is not compiled in, so there is nothing to poll");
+#else
+    MainWindow w;
+    w.show();
+    auto *poll = w.findChild<QTimer *>(QStringLiteral("serialWatchTimer"));
+    QVERIFY(poll);
+    QVERIFY(poll->isActive());
+
+    w.openFile(m_good);
+    QTRY_VERIFY(tabs(w)->count() == 1);
+    QVERIFY(!poll->isActive());
+
+    w.findChild<QAction *>(QStringLiteral("closeTabAction"))->trigger();
+    QTRY_COMPARE(centrePage(w), static_cast<QWidget *>(welcome(w)));
+    QVERIFY(poll->isActive());
+#endif
+}
 
 int main(int argc, char *argv[])
 {

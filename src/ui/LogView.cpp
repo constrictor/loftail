@@ -42,6 +42,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPen>
 #include <QPaintEvent>
 #include <QPointer>
 #include <QProgressDialog>
@@ -54,6 +55,7 @@
 #include <QTextLayout>
 #include <QTextOption>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QToolButton>
 #include <QToolTip>
 #include <QWheelEvent>
@@ -1481,6 +1483,12 @@ void LogView::clearFindMatcher()
 void LogView::paintEvent(QPaintEvent *event)
 {
     QPainter p(viewport());
+    paintRecords(p, event);
+    paintFlash(p);
+}
+
+void LogView::paintRecords(QPainter &p, QPaintEvent *event)
+{
     p.fillRect(event->rect(), palette().base());
 
     const RecordIndex &idx = geom();
@@ -1981,6 +1989,100 @@ void LogView::setCurrentRecord(int record, bool extendSelection)
     ensureRecordVisible(record);
 }
 
+void LogView::jumpToRecord(int record)
+{
+    const int n = recordCount();
+    if (n == 0)
+        return;
+    record = qBound(0, record, n - 1);
+    // Selection, then geometry (setCurrentRecord() recomputes it, folding a
+    // SelectedRecordOnly record's wrapped lines into the line space), THEN the target
+    // line — read after both, against the mapping it will be applied to.
+    setCurrentRecord(record);
+    const qint64 top = mapLineOfRecord(record);
+    // setSliderPosition(), never setValue() from some private path: this is the density
+    // bar click's route, and what makes it the user scrolling as far as follow is
+    // concerned. Qt clamps a target past the last page, which is the "where possible".
+    const qint64 lo = verticalScrollBar()->minimum();
+    const qint64 hi = verticalScrollBar()->maximum();
+    verticalScrollBar()->setSliderPosition(int(qBound(lo, top, hi)));
+
+    const int src = m_model->sourceRow(record);
+    if (src < 0)
+        return;
+    if (!m_flash) {
+        m_flash = new QVariantAnimation(this);
+        m_flash->setDuration(kFlashMs);
+        // Held at full strength for the first third so the eye has time to land on it,
+        // then faded to nothing — a flash that starts fading at once is gone before a
+        // reader has found which row it was on.
+        m_flash->setStartValue(1.0);
+        m_flash->setKeyValueAt(0.35, 1.0);
+        m_flash->setEndValue(0.0);
+        connect(m_flash, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+            const QRect before = flashRect();
+            m_flashStrength = v.toReal();
+            viewport()->update(before.united(flashRect()));
+        });
+        connect(m_flash, &QVariantAnimation::finished, this, [this] {
+            const QRect before = flashRect();
+            m_flashStrength = 0;
+            m_flashSource = -1;
+            viewport()->update(before);
+        });
+    }
+    m_flash->stop();
+    m_flashSource = src;
+    m_flashStrength = 1.0;
+    m_flash->start();
+    viewport()->update();
+}
+
+QRect LogView::flashRect() const
+{
+    if (m_flashSource < 0 || m_flashStrength <= 0 || !m_model)
+        return {};
+    const int row = m_model->viewRowOf(m_flashSource);
+    if (row < 0 || row >= recordCount())
+        return {};
+    const int lh = lineHeight();
+    const qint64 top = mapLineOfRecord(row) - verticalScrollBar()->value();
+    const qint64 height = mapRecordHeightLines(row);
+    const qint64 vh = viewport()->height() / qMax(1, lh) + 1;
+    if (top + height <= 0 || top > vh)
+        return {};
+    // Clamped in LINES before the multiply, so a record thousands of lines tall cannot
+    // overflow an int on its way to a rectangle.
+    const qint64 y0 = qMax<qint64>(top, -1);
+    const qint64 y1 = qMin<qint64>(top + height, vh + 1);
+    return QRect(0, int(y0 * lh), viewport()->width(), int((y1 - y0) * lh));
+}
+
+void LogView::paintFlash(QPainter &p)
+{
+    const QRect band = flashRect();
+    if (band.isEmpty())
+        return;
+    QColor wash = palette().color(QPalette::Text);
+    wash.setAlphaF(float(0.28 * m_flashStrength));
+    p.fillRect(band, wash);
+    QColor edge = palette().color(QPalette::Text);
+    edge.setAlphaF(float(0.85 * m_flashStrength));
+    p.setPen(QPen(edge, 2));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(band.adjusted(1, 1, -1, -1));
+}
+
+void LogView::stopFlash()
+{
+    if (m_flash)
+        m_flash->stop();
+    if (m_flashSource >= 0)
+        viewport()->update();
+    m_flashSource = -1;
+    m_flashStrength = 0;
+}
+
 void LogView::ensureRecordVisible(int record)
 {
     const qint64 recTop = mapLineOfRecord(record);
@@ -2148,6 +2250,9 @@ void LogView::hideEvent(QHideEvent *event)
     // release, so the drag ends here instead of leaving a timer scrolling a widget
     // nobody is looking at.
     endDrag();
+    // A flash nobody saw is not owed when the tab comes back: it marked where a jump
+    // landed, and the reader has gone somewhere else since.
+    stopFlash();
     QAbstractScrollArea::hideEvent(event);
 }
 
@@ -3251,6 +3356,10 @@ void LogView::handleModelReset()
     // A drag whose record space has just been replaced is over: the anchor it extends
     // from is dropped on the next line, so the next move would extend from nothing.
     endDrag();
+    // The flash names a source ordinal, and a reset that is not a filter re-apply
+    // replaced what those mean. A filter re-apply keeps them, and keeps the band.
+    if (!m_filterAnchor.active)
+        stopFlash();
     m_current = -1;
     m_anchor = -1;
     m_selWrapCache = -1;
