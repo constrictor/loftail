@@ -83,8 +83,11 @@ value-per-unit-of-risk, and each notes what already-shipped code would carry it.
 
 ## Tier 3 — small wins
 
-8. **Jump to timestamp** (Ctrl+G). `SPEC.md` §4 names it as something parsed timestamps make
-   possible, but it does not appear to have shipped.
+8. ~~**Jump to timestamp** (Ctrl+G). `SPEC.md` §4 names it as something parsed timestamps make
+   possible, but it does not appear to have shipped.~~ **Shipped** as Edit ▸ Go to Time…. The
+   one thing the note did not see is that "jump" cannot be a binary search: file order is not
+   time order, so it is a linear scan over the view's records, integers only. It lands the record
+   at the top with a fading band. See `SPEC.md` §5 and `ARCHITECTURE.md` §7.1.8.
 9. **Find across all open tabs**, with a results list.
 10. ~~**A density strip** beside the scrollbar showing where highlighted records and find matches sit
     in the whole file. Navigation aid, not a chart; reuses colors the highlighter already resolves.~~

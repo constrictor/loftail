@@ -34,6 +34,8 @@ class QHeaderView;
 class QItemSelectionModel;
 class QTimer;
 class QToolButton;
+class QPainter;
+class QVariantAnimation;
 QT_END_NAMESPACE
 
 namespace loftail {
@@ -304,6 +306,20 @@ public:
     void setCurrentRecord(int record, bool extendSelection = false);
     int currentRecord() const { return m_current; }
     void scrollToEnd();
+
+    // Go to Time's landing (SPEC.md §5): select `record`, put its first line at the TOP
+    // of the viewport where the scroll range allows it (near the end Qt clamps, which is
+    // the "where possible"), and flash a fading band over it so the eye finds where the
+    // jump put it. The scroll goes through setSliderPosition(), the density bar click's
+    // route, so it is the user scrolling and follow detaches exactly as on a drag.
+    // ORDER IS selection → geometry → scroll: in SelectedRecordOnly the selection is part
+    // of the line space, so a target line read before selecting is read against a
+    // different mapping than it is applied to.
+    void jumpToRecord(int record);
+    // How strong the fading band is right now, 0 when there is none (for tests), and how
+    // long a flash lasts end to end.
+    qreal flashStrength() const { return m_flashStrength; }
+    static constexpr int kFlashMs = 1500;
 
     // Keep this view where it is across a FILTER re-apply (SPEC.md §6). The scroll
     // position is a line index in the view's OWN line space, which a refilter remaps
@@ -647,6 +663,15 @@ private:
     // the other's margin.
     void layoutChrome();
     void ensureRecordVisible(int record);
+    // The records, the band and everything on them; paintEvent() is this plus the flash.
+    void paintRecords(QPainter &p, QPaintEvent *event);
+    // The Go to Time band, over whatever paintRecords() drew. Over and not under, because
+    // the record it marks is also the SELECTED record, so it has to show over the
+    // selection colour — a wash of the theme's text colour does, in both themes, where a
+    // wash of the highlight colour would vanish into it.
+    void paintFlash(QPainter &p);
+    QRect flashRect() const; // viewport rect of the flashed record, empty when off screen
+    void stopFlash();
     // Focus a record and select it WITHOUT scrolling. setCurrentRecord() is the
     // interactive form and deliberately scrolls; a filter restore must not, because
     // the scroll position is restored separately and by a different rule.
@@ -797,6 +822,13 @@ private:
 
     bool    m_dragging = false;
     QTimer *m_autoScrollTimer = nullptr;
+
+    // The Go to Time band. Held as a SOURCE ordinal, so an append or a live filtered
+    // log's provisional-row churn does not move it onto another record; a model reset
+    // replaces the record space and drops it. The animation is built on first use.
+    int                 m_flashSource = -1;
+    qreal               m_flashStrength = 0;
+    QVariantAnimation  *m_flash = nullptr;
     int     m_autoScrollY = 0;
 
     // Estimated geometry for AlwaysOn (M2c). Only ever constructed/consulted in

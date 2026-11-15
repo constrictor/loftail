@@ -56,7 +56,7 @@ runner, and fails by an order of magnitude when the contract goes. The one
 wall-clock check in the tree is `bench_index --selftest`, which is labelled
 `perf`, is DISABLED unless `-DLOFTAIL_PERF_TESTS=ON`, and gates nothing.
 
-## Guarded — 227 rules
+## Guarded — 233 rules
 
 | Rule | CLAUDE.md | Guard |
 | --- | --- | --- |
@@ -387,6 +387,12 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | An Avahi resolver that fails is made again while its instance is still browsed | Standing watch (M28) | tst_avahilive::anAddressThatMovesUnderARegisteredServiceIsReportedAgain |
 | The end marker gets a newline of its own, or an interactive shell's prompt hides it after a multi-line command | Console framing (M28) | tst_serialframing::aMultiLineCommandThroughAnInteractiveShellStillEnds |
 | Full or short is read off the frame's terminator, never off the byte count | Console framing (M28) | tst_serialframing::aShortReadWhoseLastLineHasNoNewlineStillEnds |
+| Go to Time is a linear scan in view order, never a binary search, file order not being time order | Go to Time (L364) | tst_timejump::theFirstRowInViewOrderAtOrAfterTheTimeIsTheAnswerEvenOutOfOrder |
+| A row whose date did not parse is never where Go to Time lands | Go to Time (L364) | tst_timejump::aRowWhoseDateDidNotParseIsNeverTheAnswer |
+| Go to Time lands the record at the TOP, not merely scrolled into view as Find does | Go to Time (L364) | tst_jumptotime::aJumpForwardStillPutsTheRecordAtTheTopRatherThanTheBottomEdge |
+| Go to Time reads the table's own rows, so a filtered-out record lands on the next one in view | Go to Time (L364) | tst_jumptotime::underAFilterItLandsOnTheNextRecordInView |
+| The landing band is drawn over the selection in the text colour, and fades | Go to Time (L364) | tst_jumptotime::theLandedRecordFlashesAndTheFlashFades |
+| A typed time is asked for in the column's own terms through the shared TimeTerms functions | Go to Time (L364) | tst_jumptotime::inASecondsColumnTheTimeIsAskedForInSeconds |
 
 ## Unguarded — 450 rules
 

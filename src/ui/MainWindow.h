@@ -292,6 +292,11 @@ private slots:
     // Walk the visible rows for the Find bar's query and move the selection
     // (SPEC.md §5); changes no filter state.
     void runFind(bool forward, bool fromStart);
+    // Edit ▸ Go to Time… (SPEC.md §5): ask for a time in the terms the time column shows,
+    // then land the active log view on the first visible record at or after it. Every
+    // way it cannot is SAID, on the transient status channel, rather than the action
+    // being disabled — a disabled QAction swallows Ctrl+G with no feedback at all.
+    void jumpToTime();
     // Turn the Find bar's standing query into a highlight rule on the message-text axis
     // and append it (SPEC.md §5, §7). The window's job rather than the view's because a
     // rule belongs to the DOCUMENT and is edited in the Highlighters pane (invariant #7).
@@ -846,6 +851,9 @@ private:
     QAction *m_findAction = nullptr;
     QAction *m_findNextAction = nullptr;
     QAction *m_findPreviousAction = nullptr;
+    // Edit ▸ Go to Time… (Ctrl+G, SPEC.md §5). Enabled on a log page and on nothing
+    // else it could be asked: it lands in the active LOG view.
+    QAction *m_jumpToTimeAction = nullptr;
     QAction *m_reconnectAction = nullptr;
     QAction *m_reloadAction = nullptr;
     QAction *m_followAction = nullptr; // View ▸ Follow Tail (return-to-bottom, M6)

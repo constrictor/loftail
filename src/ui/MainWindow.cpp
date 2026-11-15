@@ -26,6 +26,9 @@
 #include "ConfigFileIO.h"
 #include "ConfigLocation.h"
 #include "RestartDialog.h"
+#include "JumpToTimeDialog.h"
+#include "TimeJump.h"
+#include "TimeTerms.h"
 #include "RestartTarget.h"
 #include "ConfigChangeWatcher.h"
 #include "ConfigView.h"
@@ -122,6 +125,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <limits>
+#include <optional>
 #include <utility>
 
 namespace loftail {
@@ -817,6 +822,14 @@ void MainWindow::buildMenus()
     m_findPreviousAction->setShortcut(QKeySequence::FindPrevious); // Shift+F3
     m_findPreviousAction->setEnabled(false);
     connect(m_findPreviousAction, &QAction::triggered, this, [this]() { runFind(false, false); });
+    // Go to Time (SPEC.md §5). Ctrl+G, which nothing else binds. Enabled on a LOG page,
+    // the copy actions' rule, because what it moves is a log view; the ways it can have
+    // nothing to do on one are answered in jumpToTime() rather than by greying it.
+    m_jumpToTimeAction = editMenu->addAction(tr("&Go to Time..."));
+    m_jumpToTimeAction->setObjectName(QStringLiteral("jumpToTimeAction"));
+    m_jumpToTimeAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
+    m_jumpToTimeAction->setEnabled(false);
+    connect(m_jumpToTimeAction, &QAction::triggered, this, &MainWindow::jumpToTime);
 
     QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
     QMenu *wrapMenu = viewMenu->addMenu(tr("Line &Wrap"));
@@ -2153,6 +2166,8 @@ void MainWindow::updateActionStates()
     // Find is the deliberate EXCEPTION to the onLog rule above: a config editor searches
     // too, so these stay enabled on either kind of page. The comment above still governs
     // why they are not gated on the query being non-empty.
+    if (m_jumpToTimeAction)
+        m_jumpToTimeAction->setEnabled(onLog);
     const bool canFind = hasFile || editor != nullptr;
     if (m_findAction)
         m_findAction->setEnabled(canFind);
@@ -5163,6 +5178,70 @@ void MainWindow::changeEvent(QEvent *event)
     // only when the user clicks another tab and back.
     if (event->type() == QEvent::ActivationChange && isActiveWindow())
         clearUnseenMatch(activeContext());
+}
+
+void MainWindow::jumpToTime()
+{
+    LogView *view = activeLogView();
+    LogModel *model = activeModel();
+    Document *doc = activeDocument();
+    if (!view || !model || !doc)
+        return;
+    // Every refusal goes to the TRANSIENT channel and never to m_statusLabel, which
+    // updateStatus() rewrites from the active document on every ingest tick.
+    constexpr int kNoticeMs = 5000;
+    if (doc->format().dateGroup < 0) {
+        statusBar()->showMessage(
+            tr("This log's format has no timestamp, so there is no time to go to."),
+            kNoticeMs);
+        return;
+    }
+    const RecordIndex &rows = model->viewGeometry();
+    const int last = lastTimestampedViewRow(rows);
+    if (last < 0) {
+        statusBar()->showMessage(tr("No record in view carries a time to go to."), kNoticeMs);
+        return;
+    }
+
+    // Pre-filled with where the reader IS: the selected record's time, else the first
+    // timestamped row in view. A jump is usually a correction of a few minutes, and
+    // digits that start from the log's own date need only the tail edited.
+    qint64 initial = Record::kNoTimestamp;
+    const int current = view->currentRecord();
+    if (current >= 0 && current < rows.recordCount())
+        initial = rows.records.at(current).timestamp;
+    if (initial == Record::kNoTimestamp)
+        initial = rows.records.at(firstViewRowAtOrAfter(rows, std::numeric_limits<qint64>::min()))
+                      .timestamp;
+
+    JumpToTimeDialog::Terms terms;
+    terms.zone = doc->displayZone();
+    terms.mode = doc->timeDisplay();
+    terms.baseMs = TimeTerms::secondsBaseMs(*doc);
+    terms.hasMillis = doc->format().impliedDateFormat.hasMillis;
+    // The dialog runs the event loop: nothing held across it may be trusted afterwards.
+    // The view and the document are re-fetched, and the answer is in instants, which
+    // mean the same thing whatever moved.
+    const QPointer<LogView> asked = view;
+    const std::optional<qint64> target = JumpToTimeDialog::ask(terms, initial, this);
+    if (!target || !asked || asked != activeLogView())
+        return;
+    model = activeModel();
+    if (!model)
+        return;
+    const RecordIndex &now = model->viewGeometry();
+    int row = firstViewRowAtOrAfter(now, *target);
+    if (row < 0) {
+        row = lastTimestampedViewRow(now);
+        if (row < 0)
+            return;
+        statusBar()->showMessage(
+            tr("Nothing in view is at or after that time; showing the last record that is "
+               "earlier."),
+            kNoticeMs);
+    }
+    asked->jumpToRecord(row);
+    asked->setFocus();
 }
 
 void MainWindow::runFind(bool forward, bool fromStart)
