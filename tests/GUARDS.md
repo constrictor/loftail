@@ -56,7 +56,7 @@ runner, and fails by an order of magnitude when the contract goes. The one
 wall-clock check in the tree is `bench_index --selftest`, which is labelled
 `perf`, is DISABLED unless `-DLOFTAIL_PERF_TESTS=ON`, and gates nothing.
 
-## Guarded — 233 rules
+## Guarded — 239 rules
 
 | Rule | CLAUDE.md | Guard |
 | --- | --- | --- |
@@ -393,6 +393,12 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | Go to Time reads the table's own rows, so a filtered-out record lands on the next one in view | Go to Time (L364) | tst_jumptotime::underAFilterItLandsOnTheNextRecordInView |
 | The landing band is drawn over the selection in the text colour, and fades | Go to Time (L364) | tst_jumptotime::theLandedRecordFlashesAndTheFlashFades |
 | A typed time is asked for in the column's own terms through the shared TimeTerms functions | Go to Time (L364) | tst_jumptotime::inASecondsColumnTheTimeIsAskedForInSeconds |
+| The welcome page's device poll runs only while the welcome page is the page shown | Serial on the welcome page (L366) | tst_welcome::theDevicePollRunsOnlyWhileTheWelcomePageIsUp |
+| The welcome poll's change guard is the rows comparing equal while nothing moved | Serial on the welcome page (L366) | tst_serialdevices::theRowsCompareEqualOnlyWhileNothingMoved |
+| One enumeration for File ▸ Serial and the welcome page: a row per remembered log, or one asking for a path | Serial on the welcome page (L366) | tst_serialdevices::aDeviceIsARowPerRememberedLogOrOneRowAskingForAPath |
+| A serial row is UNESCAPED; only the menu doubles '&' | Serial on the welcome page (L366) | tst_serialdevices::anAmpersandInAnAdapterNameIsNotDoubledInARow |
+| The serial section is shown only while it has a row | Serial on the welcome page (L366) | tst_welcome::theSerialSectionIsThereOnlyWhileADeviceIs |
+| A rebuild while on screen keeps the pick by what the row opens, not by index | Serial on the welcome page (L366) | tst_welcome::aDevicePluggedInAboveTheSelectionLeavesTheSelectionOnItsDevice |
 
 ## Unguarded — 450 rules
 

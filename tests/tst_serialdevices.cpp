@@ -64,6 +64,9 @@ private slots:
     void aNameThatCouldNotSurviveAnAddressIsRefused();
     void theLabelNamesTheAdapterAndThePort();
     void aShortNameIsWhatATabBracketCanAfford();
+    void aDeviceIsARowPerRememberedLogOrOneRowAskingForAPath();
+    void anAmpersandInAnAdapterNameIsNotDoubledInARow();
+    void theRowsCompareEqualOnlyWhileNothingMoved();
 };
 
 void TestSerialDevices::aUsbAdapterIsOffered()
@@ -291,6 +294,74 @@ void TestSerialDevices::aShortNameIsWhatATabBracketCanAfford()
     // the bracket is the caller's to bound.
     QCOMPARE(shortSerialDeviceName(QStringLiteral("whatever"), {}), QStringLiteral("whatever"));
     QCOMPARE(shortSerialDeviceName(QString(), {}), QString());
+}
+
+// ONE ENUMERATION, TWO RENDERINGS: File ▸ Serial and the welcome page are both built from
+// these rows (SPEC.md §3), so what they say is decided here once.
+void TestSerialDevices::aDeviceIsARowPerRememberedLogOrOneRowAskingForAPath()
+{
+    SerialDeviceInfo a = usbAdapter();
+    a.byIdLinks = {QStringLiteral("usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0")};
+    SerialDeviceInfo b = usbAdapter();
+    b.portName = QStringLiteral("ttyACM0");
+    b.serialNumber = QStringLiteral("B1");
+    b.description.clear();
+    const QString idA = stableIdFor(a);
+    const QString idB = stableIdFor(b);
+
+    // `a` has two remembered logs; a bookmark for a device NOT plugged in contributes nothing,
+    // the rows being what is plugged in rather than everything ever opened.
+    SerialDeviceBookmark ba;
+    ba.id = idA;
+    ba.paths = {QStringLiteral("/var/log/app.log"), QStringLiteral("/var/log/messages")};
+    SerialDeviceBookmark gone;
+    gone.id = QStringLiteral("usb-unplugged");
+    gone.paths = {QStringLiteral("/var/log/x.log")};
+
+    const QVector<SerialEntry> rows = serialEntriesFor({a, b}, {gone, ba});
+    QCOMPARE(rows.size(), 3);
+    QCOMPARE(rows.at(0).deviceId, idA);
+    QCOMPARE(rows.at(0).path, QStringLiteral("/var/log/app.log"));
+    QCOMPARE(rows.at(0).label, QStringLiteral("FT232R USB UART (ttyUSB0): /var/log/app.log"));
+    QCOMPARE(rows.at(0).tooltip, QStringLiteral("serial://%1/var/log/app.log").arg(idA));
+    QCOMPARE(rows.at(1).path, QStringLiteral("/var/log/messages"));
+    // No log remembered: ONE row, an empty path, and the "..." that says it opens a form.
+    QCOMPARE(rows.at(2).deviceId, idB);
+    QVERIFY(rows.at(2).path.isEmpty());
+    QCOMPARE(rows.at(2).label, QStringLiteral("ttyACM0..."));
+
+    QVERIFY(serialEntriesFor({}, {ba}).isEmpty());
+}
+
+// The rows are UNESCAPED. A menu doubles '&' on its own way in; a list row that got the
+// doubled form would show "&&", silently, and only for adapters whose names carry one.
+void TestSerialDevices::anAmpersandInAnAdapterNameIsNotDoubledInARow()
+{
+    SerialDeviceInfo a = usbAdapter();
+    a.description = QStringLiteral("Smith & Sons UART");
+    const QVector<SerialEntry> rows = serialEntriesFor({a}, {});
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.at(0).label, QStringLiteral("Smith & Sons UART (ttyUSB0)..."));
+}
+
+// The welcome page's change guard is this comparison: equal means the tick writes nothing.
+void TestSerialDevices::theRowsCompareEqualOnlyWhileNothingMoved()
+{
+    const SerialDeviceInfo a = usbAdapter();
+    SerialDeviceBookmark ba;
+    ba.id = stableIdFor(a);
+    ba.paths = {QStringLiteral("/var/log/app.log")};
+    const QVector<SerialEntry> once = serialEntriesFor({a}, {ba});
+    QCOMPARE(serialEntriesFor({a}, {ba}), once);
+
+    SerialDeviceInfo b = usbAdapter();
+    b.portName = QStringLiteral("ttyUSB1");
+    b.serialNumber = QStringLiteral("OTHER");
+    QVERIFY(serialEntriesFor({a, b}, {ba}) != once);   // plugged in
+    QVERIFY(serialEntriesFor({}, {ba}) != once);       // pulled out
+    SerialDeviceBookmark more = ba;
+    more.paths.append(QStringLiteral("/var/log/messages"));
+    QVERIFY(serialEntriesFor({a}, {more}) != once);    // a log remembered
 }
 
 QTEST_APPLESS_MAIN(TestSerialDevices)

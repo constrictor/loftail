@@ -18,9 +18,19 @@
 
 #include "SerialDevices.h"
 
+#include <QCoreApplication>
 #include <QRegularExpression>
 
 namespace loftail {
+
+namespace {
+// Translation context for this file. Nothing in core is a QObject, so there is no
+// inherited tr(); the two sentences below are what a serial row's tooltip says.
+struct Tr
+{
+    Q_DECLARE_TR_FUNCTIONS(loftail::SerialDevices)
+};
+} // namespace
 
 bool looksLikeUart(const SerialDeviceInfo &info)
 {
@@ -121,6 +131,36 @@ QString serialDeviceLabel(const SerialDeviceInfo &info)
     // The description first, because that is what a person recognises; the port name in
     // brackets, because that is what tells two of the same adapter apart.
     return QStringLiteral("%1 (%2)").arg(info.description, info.portName);
+}
+
+QVector<SerialEntry> serialEntriesFor(const QList<SerialDeviceInfo> &devices,
+                                      const QVector<SerialDeviceBookmark> &remembered)
+{
+    QVector<SerialEntry> out;
+    for (const SerialDeviceInfo &info : devices) {
+        const QString id = stableIdFor(info);
+        QStringList paths;
+        for (const SerialDeviceBookmark &b : remembered) {
+            if (b.id == id) {
+                paths = b.paths;
+                break;
+            }
+        }
+        const QString label = serialDeviceLabel(info);
+        if (paths.isEmpty()) {
+            // The trailing "..." is what says the row opens a form rather than a log, exactly
+            // as a saved host with no log does.
+            out.append({id, QString(), QStringLiteral("%1...").arg(label),
+                        Tr::tr("No log remembered on %1 yet").arg(label)});
+            continue;
+        }
+        // One flat row per remembered log rather than one per device: a board usually has one
+        // or two logs worth reopening, and nesting them costs a second aim for one click.
+        for (const QString &path : paths)
+            out.append({id, path, QStringLiteral("%1: %2").arg(label, path),
+                        QStringLiteral("serial://%1%2").arg(id, path)});
+    }
+    return out;
 }
 
 } // namespace loftail

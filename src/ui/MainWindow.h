@@ -22,6 +22,7 @@
 #include "DocumentContext.h"
 #include "FormatSettings.h"
 #include "HostBookmarkStore.h"
+#include "SerialDevices.h"
 #include "SerialProfileStore.h"
 #include "LogFileStore.h"
 #include "LogSettingsStore.h"
@@ -238,6 +239,12 @@ private slots:
     // The serial devices plugged in right now, rebuilt on aboutToShow rather than from a timer —
     // see the .cpp for why that IS the refresh schedule rather than a shortcut.
     void refreshSerialMenu();
+    // The welcome page's serial section (SPEC.md §3): the devices plugged in, from the same
+    // serialEntriesFor() the menu is built from. Called by m_serialWatch while the page is
+    // up, and RETURNS EARLY WHEN NOTHING MOVED — the page is on screen continuously, so it
+    // cannot be built on aboutToShow as the menu is, and rebuilding the list per tick would
+    // drop the reader's selection under them once every two seconds.
+    void refreshWelcomeSerial();
     void chooseSerialSettings();
 
     // Open a log on a device. An empty `path` is the whole of how a menu row says the device has
@@ -835,6 +842,13 @@ private:
     // The remembered devices, kept so relabelTabs() needs no serial.json parse per tab change —
     // m_hostBookmarks beside it exists for the same reason.
     QVector<SerialDeviceBookmark> m_serialDevices;
+    // Polls the plugged-in devices for the welcome page, and ONLY while that page is the one
+    // shown (updateEmptyState()) — the first timer in the window that runs with nothing open,
+    // so it must not also run behind open tabs. Null in a build without serial support.
+    QTimer *m_serialWatch = nullptr;
+    // What the welcome page last showed, which is the whole of the change guard: the tick
+    // compares against it and writes nothing when the two are equal (updateTabTitles()'s rule).
+    QVector<SerialEntry> m_lastWelcomeSerial;
     // Answers the questions a remote open asks (host key, password). Owned here
     // because it puts up dialogs parented to this window.
     std::unique_ptr<GuiSshPrompter> m_sshPrompter;
