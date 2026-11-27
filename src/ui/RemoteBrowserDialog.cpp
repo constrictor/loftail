@@ -115,10 +115,21 @@ RemoteBrowserDialog::RemoteBrowserDialog(HostBookmarkStore *store, QWidget *pare
     m_direct->setObjectName(QStringLiteral("remoteBrowserDirect"));
     m_direct->setPlaceholderText(tr("IP address, host name, or ssh:// / telnet:// address"));
     ensureReadablePlaceholder(m_direct);
+    // WHICH SETTINGS THE HOST FORM STARTS FROM, chosen beside the address rather than inside the
+    // form: an address on a network of cameras is almost always "one more of those", and the
+    // form's own Settings from picker is a second dialog away. Created between the field and the
+    // button so the tab order runs field, type, Connect. Filled by reloadDirectTypes().
+    m_directType = new QComboBox(this);
+    m_directType->setObjectName(QStringLiteral("remoteBrowserDirectType"));
+    m_directType->setToolTip(tr("Which remote type's settings the host form starts from — "
+                                "Custom to set every one yourself"));
+    m_directType->setAccessibleName(tr("Settings from"));
+    m_directType->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_directButton = new QPushButton(tr("&Connect…"), this);
     m_directButton->setObjectName(QStringLiteral("remoteBrowserDirectButton"));
     m_directButton->setToolTip(tr("Settle how to sign in to this address, then open the log"));
     directRow->addWidget(m_direct, 1);
+    directRow->addWidget(m_directType);
     directRow->addWidget(m_directButton);
     auto *directLabel = new QLabel(tr("Or connect &directly:"), this);
     directLabel->setBuddy(m_direct);
@@ -170,6 +181,7 @@ void RemoteBrowserDialog::reloadSources()
     m_hosts = m_store ? m_store->all() : QVector<HostBookmark>();
     m_tree->clear();
     m_typeGroups.clear();
+    reloadDirectTypes();
 
     // One group per remote type, in saved order, with a status row saying what it is doing
     // until it has something to show — an empty group would read as "nothing is there".
@@ -228,6 +240,21 @@ void RemoteBrowserDialog::reloadSources()
     }
     m_hostsGroup->setExpanded(true);
     applyFilter();
+}
+
+void RemoteBrowserDialog::reloadDirectTypes()
+{
+    // The choice survives a reload BY NAME — Remote Parameters and the host form both reload —
+    // and falls back to Custom only when the type it named has gone.
+    const QString kept = m_directType->currentData().toString();
+    const QSignalBlocker block(m_directType);
+    m_directType->clear();
+    m_directType->addItem(tr("Custom"), QString());
+    for (const RemoteType &t : std::as_const(m_types))
+        m_directType->addItem(t.name, t.name);
+    const int at = kept.isEmpty() ? -1 : HostBookmarkStore::indexOfType(m_types, kept);
+    m_directType->setCurrentIndex(at < 0 ? 0 : at + 1);
+    m_directType->setEnabled(m_directType->count() > 1);
 }
 
 void RemoteBrowserDialog::startBrowsing()
@@ -452,6 +479,10 @@ void RemoteBrowserDialog::connectDirectly()
     // its "Settings from" picker is how a type or another saved host fills it in, so an
     // address typed here need not have every setting typed as well.
     OpenRemoteDialog form(m_store, this);
+    // TYPE FIRST, ADDRESS SECOND: a scheme, account or port spelled in the address and a log
+    // typed above both say more than the type's defaults do, so they are written over it.
+    if (const QString typeName = m_directType->currentData().toString(); !typeName.isEmpty())
+        form.presetSettingsFrom(typeName);
     form.presetAddress(address, m_log->currentText().trimmed());
     if (form.exec() != QDialog::Accepted || form.chosenUrl().isEmpty()) {
         reloadSources();   // the form may have saved or removed a host

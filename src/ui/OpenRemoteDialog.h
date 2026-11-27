@@ -82,6 +82,11 @@ public:
     // typed and everything else is still to be chosen (M28).
     void presetAddress(const QString &host, const QString &path);
 
+    // Fill the form in from a remote type, exactly as choosing it under Settings from does, and
+    // leave that picker showing it — the browser's type picker beside "Connect directly" (M28).
+    // False, with nothing changed, when no type of that name is saved.
+    bool presetSettingsFrom(const QString &typeName);
+
     // The console preset chosen for a telnet connection, for an open that is not saved as a
     // host: MainWindow carries it to the fetcher the way a saved host's would be (M28).
     QString chosenConsolePreset() const { return m_chosenConsolePreset; }
