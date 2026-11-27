@@ -18,9 +18,12 @@
 
 #pragma once
 
+#include "SerialProfileStore.h"
+
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <QtGlobal>
 
 namespace loftail {
@@ -118,5 +121,35 @@ QString shortSerialDeviceName(const QString &deviceId, const QList<SerialDeviceI
 // name. NOT the address — a by-id name is 40 characters of vendor string, which is the
 // right thing to key settings on and the wrong thing to put on a menu.
 QString serialDeviceLabel(const SerialDeviceInfo &info);
+
+// One row of what File ▸ Serial and the welcome page both list (SPEC.md §3): a device
+// that is PLUGGED IN, once per log remembered on it, or once with an empty `path` when
+// none is — which is the whole of how a row says "open the form for this device" rather
+// than a log. ONE ENUMERATION, TWO RENDERINGS: both surfaces are built from this list,
+// so they cannot disagree about what is there.
+//
+// `label` is UNESCAPED. A menu reads '&' as a mnemonic and doubles it on its own way in;
+// a list row shows the character, and the doubled form must not travel to it.
+struct SerialEntry
+{
+    QString deviceId;  // stableIdFor() — what the address is built from at activation
+    QString path;      // a remembered log, or empty for "no log remembered here yet"
+    QString label;     // "Description (ttyUSB0): /var/log/app.log", or "… ..." for none
+    QString tooltip;
+
+    bool operator==(const SerialEntry &o) const
+    {
+        return deviceId == o.deviceId && path == o.path && label == o.label
+            && tooltip == o.tooltip;
+    }
+    bool operator!=(const SerialEntry &o) const { return !(*this == o); }
+};
+
+// The rows for these devices, in the order given (availableSerialDevices() sorts by port
+// name), each device's remembered logs in the order serial.json keeps them. PURE: the
+// enumeration cannot be constructed by a test, and this is everything about it that is a
+// decision.
+QVector<SerialEntry> serialEntriesFor(const QList<SerialDeviceInfo> &devices,
+                                      const QVector<SerialDeviceBookmark> &remembered);
 
 } // namespace loftail

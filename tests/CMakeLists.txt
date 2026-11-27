@@ -564,7 +564,7 @@ endif()
 
 if(LOFTAIL_HAVE_SSH)
     qt_add_executable(tst_sshlive tst_sshlive.cpp)
-    target_link_libraries(tst_sshlive PRIVATE loftail_core Qt6::Test)
+    target_link_libraries(tst_sshlive PRIVATE loftail_core Qt6::Network Qt6::Test)
     add_test(NAME tst_sshlive COMMAND tst_sshlive)
 endif()
 
@@ -936,6 +936,19 @@ qt_add_executable(tst_find tst_find.cpp)
 target_link_libraries(tst_find PRIVATE loftail_ui Qt6::Test Qt6::Widgets)
 add_test(NAME tst_find COMMAND tst_find)
 set_tests_properties(tst_find PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Go to Time (SPEC.md §5): the scan that names a row for a time, and what typed digits
+# mean in each of the time column's terms. Pure, no QApplication.
+qt_add_executable(tst_timejump tst_timejump.cpp)
+target_link_libraries(tst_timejump PRIVATE loftail_core Qt6::Test)
+add_test(NAME tst_timejump COMMAND tst_timejump)
+
+# Go to Time through a real window: Ctrl+G, the landing at the top, a filtered view, the
+# seconds terms, the past-the-end notice, and the fading band read off the pixels.
+qt_add_executable(tst_jumptotime tst_jumptotime.cpp)
+target_link_libraries(tst_jumptotime PRIVATE loftail_ui Qt6::Test Qt6::Widgets)
+add_test(NAME tst_jumptotime COMMAND tst_jumptotime)
+set_tests_properties(tst_jumptotime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Changing a filter must not move the reader (SPEC.md §6): the selected record keeps its
 # place on screen if it survives, the viewport still shows the same part of the file if it

@@ -27,6 +27,7 @@
 #include "Priority.h"
 #include "RecordIndex.h"
 #include "SectionBox.h"
+#include "TimeTerms.h"
 #include <QApplication>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -997,28 +998,15 @@ QDateTime AxisEditor::wallClockOf(qint64 utcMs) const
     // zoned value would shift the digits by the machine's own offset and re-point the
     // bound at a different instant — on any machine whose local zone is not the
     // display zone, which is the normal case for a log from another host.
-    QDateTime at = QDateTime::fromMSecsSinceEpoch(utcMs, m_renderZone);
-    // Detaching the zone is spelled two ways across the supported Qt range and
-    // neither spelling compiles on both: QTimeZone::LocalTime arrived in 6.5, and
-    // setTimeSpec() is deprecated from 6.9. The floor is 6.4 — Ubuntu 24.04's Qt,
-    // ARCHITECTURE.md §1 — so the older spelling cannot simply be kept.
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-    at.setTimeZone(QTimeZone::LocalTime);
-#else
-    at.setTimeSpec(Qt::LocalTime);
-#endif
-    return at;
+    return TimeTerms::wallClockOf(utcMs, m_renderZone);
 }
 
 namespace {
-// Which spelling the bound editors take (SPEC.md §6). TimeDisplay::SincePrevious is
-// DELIBERATELY not one of them although its column reads as seconds: those seconds are
-// an interval between two rows, and a bound is one instant — there is no baseline that
-// would turn a typed "2.5" into one. So a gap column keeps the wall-clock editors, and
-// the axis goes on naming the instants the records are actually at.
+// Which spelling the bound editors take (SPEC.md §6) — TimeTerms' answer, shared with
+// Go to Time so the two surfaces cannot disagree about which editor a mode gets.
 bool rendersSeconds(TimeDisplay mode)
 {
-    return mode == TimeDisplay::EpochSeconds || mode == TimeDisplay::RunSeconds;
+    return TimeTerms::rendersSeconds(mode);
 }
 } // namespace
 
@@ -1029,29 +1017,19 @@ bool AxisEditor::secondsMode() const
 
 qint64 AxisEditor::secondsBaseMs() const
 {
-    if (!m_document || m_document->timeDisplay() != TimeDisplay::RunSeconds)
-        return 0; // epoch seconds, and the wall-clock modes, which never ask
-    // "Seconds from run start" is per-RECORD in the column — each record counts from
-    // its own run — and a filter bound cannot be: FilterSet compares UTC ms, so a
-    // bound has to name one instant. The selected run's baseline is the one that makes
-    // the pane agree with what is on screen, because a run selection is already what
-    // restricts the view (SPEC.md §3a). With "All runs" showing, that is the first
-    // run's baseline, which is what the topmost row counts from.
-    const QVector<Document::Run> &runs = m_document->runs();
-    const int sel = m_document->selectedRun();
-    const int firstRecord = (sel >= 0 && sel < runs.size()) ? runs.at(sel).startRecord : 0;
-    const qint64 base = m_document->runBaseTimestamp(firstRecord);
-    return base == Record::kNoTimestamp ? 0 : base;
+    // The selected run's baseline in RunSeconds, 0 otherwise — see TimeTerms.h for why a
+    // per-record column has to be read against ONE baseline here.
+    return m_document ? TimeTerms::secondsBaseMs(*m_document) : 0;
 }
 
 double AxisEditor::secondsOf(qint64 utcMs) const
 {
-    return double(utcMs - m_renderBase) / 1000.0;
+    return TimeTerms::secondsOf(utcMs, m_renderBase);
 }
 
 qint64 AxisEditor::instantOfSeconds(double seconds) const
 {
-    return m_renderBase + qRound64(seconds * 1000.0);
+    return TimeTerms::instantOfSeconds(seconds, m_renderBase);
 }
 
 qint64 AxisEditor::boundInstant(TimeBound which) const
@@ -1073,9 +1051,7 @@ qint64 AxisEditor::instantOfWallClock(const QDateTime &wallClock) const
     // The inverse of wallClockOf(): the digits carry no zone, and criteria() hands them
     // to resolve() to be read in the display zone, so that is the zone that says which
     // instant they name.
-    QDateTime at = wallClock;
-    at.setTimeZone(m_renderZone);
-    return at.toMSecsSinceEpoch();
+    return TimeTerms::instantOfWallClock(wallClock, m_renderZone);
 }
 
 void AxisEditor::setBoundInstant(TimeBound which, qint64 utcMs)

@@ -56,7 +56,7 @@ runner, and fails by an order of magnitude when the contract goes. The one
 wall-clock check in the tree is `bench_index --selftest`, which is labelled
 `perf`, is DISABLED unless `-DLOFTAIL_PERF_TESTS=ON`, and gates nothing.
 
-## Guarded — 227 rules
+## Guarded — 239 rules
 
 | Rule | CLAUDE.md | Guard |
 | --- | --- | --- |
@@ -110,8 +110,10 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | The SSH socket must not stay a `QTcpSocket`; `SocketDetach.h` dups the descriptor and lets Qt close its own | SSH socket (L39) | tst_socketdetach |
 | A connect is sliced with a `QEventLoop`, never with `waitForConnected()`, whose timeout resets the socket layer | Connect slices (L41) | tst_socketdetach::aTimedOutWaitForConnectedAbandonsTheAttempt<br>tst_socketdetach::aConnectSlowerThanOneSliceStillConnects |
 | `connectTo()` reaches the SSH handshake over a connection slower than one slice | Connect slices (L41) | tst_sshconnect::aConnectSlowerThanOneSliceReachesTheHandshake |
+| `awaitSocketConnected()` believes `ConnectedState` only with a peer; Qt 6.8 on macOS 15.8 calls a refused connect connected | Outstanding (macOS leg) | tst_socketdetach::aConnectedStateWithNoPeerIsNotAConnection<br>tst_socketdetach::aRefusedConnectIsReportedRatherThanWaitedOut |
 | The first connect to a host asks about its key before any credential is sent, and remembering it silences the second | First connect (L48) | tst_sshlive::aFirstConnectAsksAboutTheHostKeyAndRemembersIt<br>tst_sshlive::aRejectedHostKeySendsNoCredential |
 | The password rung is reached when no key answers, and the accepted password is handed to the prompter once | First connect (L48) | tst_sshlive::aFirstConnectAsksForThePasswordWhenNoKeyAnswers |
+| The open's permission to ask is spent only by an attempt that reached a server, so a log opened while its host was down can still ask when it comes up | Permission carried (bugs.md 60) | tst_sshlive::aLogOpenedWhileItsHostWasDownStillAsksForThePasswordWhenItComesUp |
 | `SshExecCommands` and `ExecSizeProbe` are always compiled, `shellQuote()` being a security boundary | SFTP fallback (L41) | tst_sshexec<br>tst_execsizeprobe |
 | Six containerised sshd servers, because a stock sshd reaches neither the exec transport nor the lower size rungs | SSH CI (L47) | tst_sshlive |
 | A key-only host that refuses the key is a MOMENT (`NeedsPerson`, so ReconnectGrace covers it) and not a standing refusal | Three more servers (L48) | tst_sshlive::aKeyOnlyHostThatRefusesTheKeyIsWorthRetryingRatherThanRefused |
@@ -315,6 +317,13 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | The scan HOLDS its records and tells the model once, at the end — a view follows the tail, so a batch per chunk read as a log being written live | Scan holds its records (L91) | tst_indexcontroller::noRowsAppearUntilTheScanFinishes<br>tst_scanprogress::theViewSaysItIsIndexingAndHoldsItsRecordsUntilItIsDone |
 | The publish runs on the CANCELLED path too — "whatever was scanned so far stays usable" is a promise about exactly those records | Scan holds its records (L91) | tst_scanprogress::pressingStopEndsTheScanShort |
 | An empty view says it is indexing through `setScanNotice()`, a second string, never the waiting machinery's `m_placeholderText` | Scan holds its records (L91) | tst_scanprogress::theViewSaysItIsIndexingAndHoldsItsRecordsUntilItIsDone |
+| An unwrapped message that is the last column runs on and is scrolled to; the range follows the widest line painted | Long lines and records (L92) | tst_logview::aLongUnwrappedLineIsReachedBySidewaysScrollingWhereTheMessageIsLast |
+| An unwrapped message with a column after it is still cut at its section and elides with a tooltip | Long lines and records (L92) | tst_logview::aLongUnwrappedLineIsStillCutWhereAColumnFollowsTheMessage<br>tst_logview::aWrappedMessageOffersNoTooltipAndAnUnwrappedOneDoes |
+| A record past the display cap says so on its last row — true lineCount unwrapped, text left over wrapped | Long lines and records (L92) | tst_logview::aRecordPastTheDisplayCapSaysHowMuchIsNotShown<br>tst_logview::aWrappedRecordPastTheDisplayCapSaysSoToo |
+| A cut record opens whole on a double-click of its message, and only a cut one; Show Whole Record is on every record's menu | Long lines and records (L92) | tst_recordmenu::doubleClickingTheMessageOfACutRecordShowsItWhole<br>tst_recordmenu::doubleClickingAnyOtherColumnDoesNothingAtAll<br>tst_recordmenu::showWholeRecordIsOfferedForEveryRecordAndOpensItWhole |
+| A spooled wait is polled quickly and backs off to the ordinary cadence — a spool says nothing when its prime lands | First arrival on a worker (L92) | tst_waitingremote::aWaitingSpoolIsLookedAtQuicklyAndBacksOffToTheOrdinaryCadence |
+| A resume from WAITING is scanned on a worker, never inline on the GUI thread | First arrival on a worker (L92) | tst_archiveopen::aLargeArchivedLogIsScannedOnAWorkerAndArrivesWhole |
+| The initial scan follows a source that grew while it ran, and stops leaving `size()` latched where the index ends | First arrival on a worker (L92) | tst_indexcontroller::theScanFollowsALogThatGrowsWhileItRuns<br>tst_indexer::aScanThatFollowsGrowthIndexesExactlyWhatOnePassWould |
 | A serial address is remote and says which transport, and `transportOf()` is what a caller meaning SSH asks | Serial address (M27) | tst_remotelocation::aSerialAddressIsRemoteAndSaysWhichTransport |
 | A serial address spells no port; an explicit one is refused with no I/O | Serial address (M27) | tst_remotelocation::aSerialAddressSpellsNoPortAndAnExplicitOneIsRefused |
 | `QUrl` lowercases a host, so a by-id device keeps its case and its underscores only because the branch is hand-cut | Serial address (M27) | tst_remotelocation::aByIdDeviceKeepsItsCaseAndItsUnderscores<br>tst_serialdevices::aByIdNameKeepsItsCaseAndItsUnderscores |
@@ -378,6 +387,18 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | An Avahi resolver that fails is made again while its instance is still browsed | Standing watch (M28) | tst_avahilive::anAddressThatMovesUnderARegisteredServiceIsReportedAgain |
 | The end marker gets a newline of its own, or an interactive shell's prompt hides it after a multi-line command | Console framing (M28) | tst_serialframing::aMultiLineCommandThroughAnInteractiveShellStillEnds |
 | Full or short is read off the frame's terminator, never off the byte count | Console framing (M28) | tst_serialframing::aShortReadWhoseLastLineHasNoNewlineStillEnds |
+| Go to Time is a linear scan in view order, never a binary search, file order not being time order | Go to Time (L364) | tst_timejump::theFirstRowInViewOrderAtOrAfterTheTimeIsTheAnswerEvenOutOfOrder |
+| A row whose date did not parse is never where Go to Time lands | Go to Time (L364) | tst_timejump::aRowWhoseDateDidNotParseIsNeverTheAnswer |
+| Go to Time lands the record at the TOP, not merely scrolled into view as Find does | Go to Time (L364) | tst_jumptotime::aJumpForwardStillPutsTheRecordAtTheTopRatherThanTheBottomEdge |
+| Go to Time reads the table's own rows, so a filtered-out record lands on the next one in view | Go to Time (L364) | tst_jumptotime::underAFilterItLandsOnTheNextRecordInView |
+| The landing band is drawn over the selection in the text colour, and fades | Go to Time (L364) | tst_jumptotime::theLandedRecordFlashesAndTheFlashFades |
+| A typed time is asked for in the column's own terms through the shared TimeTerms functions | Go to Time (L364) | tst_jumptotime::inASecondsColumnTheTimeIsAskedForInSeconds |
+| The welcome page's device poll runs only while the welcome page is the page shown | Serial on the welcome page (L366) | tst_welcome::theDevicePollRunsOnlyWhileTheWelcomePageIsUp |
+| The welcome poll's change guard is the rows comparing equal while nothing moved | Serial on the welcome page (L366) | tst_serialdevices::theRowsCompareEqualOnlyWhileNothingMoved |
+| One enumeration for File ▸ Serial and the welcome page: a row per remembered log, or one asking for a path | Serial on the welcome page (L366) | tst_serialdevices::aDeviceIsARowPerRememberedLogOrOneRowAskingForAPath |
+| A serial row is UNESCAPED; only the menu doubles '&' | Serial on the welcome page (L366) | tst_serialdevices::anAmpersandInAnAdapterNameIsNotDoubledInARow |
+| The serial section is shown only while it has a row | Serial on the welcome page (L366) | tst_welcome::theSerialSectionIsThereOnlyWhileADeviceIs |
+| A rebuild while on screen keeps the pick by what the row opens, not by index | Serial on the welcome page (L366) | tst_welcome::aDevicePluggedInAboveTheSelectionLeavesTheSelectionOnItsDevice |
 
 ## Unguarded — 450 rules
 

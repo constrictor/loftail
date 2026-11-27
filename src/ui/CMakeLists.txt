@@ -52,6 +52,11 @@ add_library(loftail_ui STATIC
     # nothing of core's and is testable with no log anywhere.
     CopyHighlightersDialog.cpp
     CopyHighlightersDialog.h
+    # Edit ▸ Go to Time…: one question, in the terms the time column shows (SPEC.md §5).
+    JumpToTimeDialog.cpp
+    JumpToTimeDialog.h
+    RecordViewDialog.cpp
+    RecordViewDialog.h
     MainWindow.cpp
     MainWindow.h
     # Per-file machinery (model, controllers, format choice) and one view onto it

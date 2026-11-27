@@ -26,6 +26,9 @@
 #include "ConfigFileIO.h"
 #include "ConfigLocation.h"
 #include "RestartDialog.h"
+#include "JumpToTimeDialog.h"
+#include "TimeJump.h"
+#include "TimeTerms.h"
 #include "RestartTarget.h"
 #include "ConfigChangeWatcher.h"
 #include "ConfigView.h"
@@ -38,6 +41,7 @@
 #include "FormatPreview.h"
 #include "HighlighterPane.h"
 #include "IndexController.h"
+#include "RecordViewDialog.h"
 #include "LiveController.h"
 #include "LogFormat.h"
 #include "LogModel.h"
@@ -60,6 +64,7 @@
 #include <QElapsedTimer>
 #include <QTimer>
 #include "OpenRemoteDialog.h"
+#include "RecentRemotes.h"
 #include "RemoteBrowserDialog.h"
 #include "RemoteParametersDialog.h"
 #include "OpenSerialDialog.h"
@@ -120,6 +125,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <limits>
+#include <optional>
 #include <utility>
 
 namespace loftail {
@@ -130,6 +137,10 @@ namespace {
 // what the defaults fall back to. A log that matches nothing still opens with unparsed
 // lines as plain text (SPEC.md §4).
 constexpr int  kMaxRecentFiles = 10;
+// How often the welcome page looks at what is plugged in. A replug is a person's gesture,
+// so two seconds is prompt; and an enumeration is a sysfs walk and a /dev/serial/by-id scan,
+// cheap but not free, on the GUI thread.
+constexpr int  kSerialWatchMs = 2000;
 
 // How often the restore checks whether its remote logs have finished connecting, and the
 // ceiling on how long it will keep the bulk-prompt mode armed waiting for them. The cap
@@ -138,6 +149,10 @@ constexpr int  kMaxRecentFiles = 10;
 constexpr int  kBulkRestoreWatchMs = 500;
 constexpr int  kBulkRestoreCapMs = 60000;
 constexpr auto kRecentFilesKey = "recentFiles";
+// The machines remote logs were most recently opened on, which File ▸ Open Remote lists first
+// (RecentRemotes.h). Beside the recent files and recorded with them, so "recently opened"
+// means one thing in both places, and cleared with them.
+constexpr auto kRecentRemotesKey = "recentRemoteMachines";
 // The log text size (SPEC.md §5). An application preference, deliberately NOT in the
 // session group: the session describes one window's tabs, and two windows would
 // otherwise disagree about how big the text is. Absent means "the platform's own size".
@@ -373,6 +388,20 @@ MainWindow::MainWindow(SessionRestore restore, QWidget *parent)
             &MainWindow::openRemoteBookmark);
     connect(m_welcome, &WelcomeView::clearRecentRequested, this,
             &MainWindow::clearRecentFiles);
+    // The serial rows go through the menu's own funnel, which builds the address at activation
+    // from a device that may have been replugged since the row was drawn.
+    connect(m_welcome, &WelcomeView::serialActivated, this, &MainWindow::openSerialDevice);
+    connect(m_welcome, &WelcomeView::serialSettingsRequested, this,
+            &MainWindow::chooseSerialSettings);
+    // Read once here rather than first on the menu's aboutToShow: the welcome page needs the
+    // remembered logs before anybody has opened a menu, and relabelTabs() reads the same list.
+    m_serialDevices = SerialProfileStore(SerialProfileStore::defaultDir()).devices();
+#if defined(LOFTAIL_HAVE_SERIAL)
+    m_serialWatch = new QTimer(this);
+    m_serialWatch->setObjectName(QStringLiteral("serialWatchTimer")); // findChild, for tests
+    m_serialWatch->setInterval(kSerialWatchMs);
+    connect(m_serialWatch, &QTimer::timeout, this, &MainWindow::refreshWelcomeSerial);
+#endif
 
     m_centre = new QStackedWidget(this);
     m_centre->addWidget(m_welcome);
@@ -430,7 +459,7 @@ MainWindow::MainWindow(SessionRestore restore, QWidget *parent)
     // presets pane is the exception that binds to nothing, being file-independent.
     m_filterPane = new FilterPane(this);
     QDockWidget *filterDock = addPaneDock(m_filterPane, QStringLiteral("filtersDock"),
-                                          tr("Filters"));
+                                          tr("Filter"));
     connect(this, &MainWindow::activeDocumentChanged, m_filterPane, &FilterPane::setDocument);
     connect(m_filterPane, &FilterPane::filtersChanged, this, &MainWindow::applyActiveFilters);
     // End a run of typed edits when the caret leaves the box producing them, so a word
@@ -450,7 +479,7 @@ MainWindow::MainWindow(SessionRestore restore, QWidget *parent)
     m_filtersDock = filterDock;
     connect(m_filterPane, &FilterPane::activityChanged, this, [this](bool active) {
         if (m_filtersDock)
-            m_filtersDock->setWindowTitle(active ? tr("Filters •") : tr("Filters"));
+            m_filtersDock->setWindowTitle(active ? tr("Filter •") : tr("Filter"));
         // The same answer drives View ▸ Clear Filters, from the same signal: this is
         // the only notification that a filter edit has landed, and it arrives AFTER
         // the pane's debounce rather than per keystroke. The pane's own change guard
@@ -763,6 +792,13 @@ void MainWindow::buildMenus()
         if (LogView *v = activeLogView())
             v->copySelectionAsColumns();
     });
+    m_copyMessageAction = editMenu->addAction(tr("Copy &Message Only"));
+    m_copyMessageAction->setObjectName(QStringLiteral("copyMessageAction")); // findChild, for tests
+    m_copyMessageAction->setEnabled(false);
+    connect(m_copyMessageAction, &QAction::triggered, this, [this]() {
+        if (LogView *v = activeLogView())
+            v->copySelectionMessages();
+    });
 
     // Select All (SPEC.md §5). It acts on the ACTIVE log view — the same activeLogView()
     // the copy actions above resolve, so what is copied afterwards is what was selected,
@@ -804,6 +840,14 @@ void MainWindow::buildMenus()
     m_findPreviousAction->setShortcut(QKeySequence::FindPrevious); // Shift+F3
     m_findPreviousAction->setEnabled(false);
     connect(m_findPreviousAction, &QAction::triggered, this, [this]() { runFind(false, false); });
+    // Go to Time (SPEC.md §5). Ctrl+G, which nothing else binds. Enabled on a LOG page,
+    // the copy actions' rule, because what it moves is a log view; the ways it can have
+    // nothing to do on one are answered in jumpToTime() rather than by greying it.
+    m_jumpToTimeAction = editMenu->addAction(tr("&Go to Time..."));
+    m_jumpToTimeAction->setObjectName(QStringLiteral("jumpToTimeAction"));
+    m_jumpToTimeAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
+    m_jumpToTimeAction->setEnabled(false);
+    connect(m_jumpToTimeAction, &QAction::triggered, this, &MainWindow::jumpToTime);
 
     QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
     QMenu *wrapMenu = viewMenu->addMenu(tr("Line &Wrap"));
@@ -1338,6 +1382,17 @@ void MainWindow::updateEmptyState()
     const bool empty = m_tabs->count() == 0;
     m_centre->setCurrentWidget(empty ? static_cast<QWidget *>(m_welcome)
                                      : static_cast<QWidget *>(m_tabs));
+    // The device poll runs while the welcome page is what is shown and at no other time. It
+    // looks once at once on the way in, so a page that has just come back does not show a
+    // two-second-old list.
+    if (m_serialWatch) {
+        if (empty && !m_serialWatch->isActive()) {
+            refreshWelcomeSerial();
+            m_serialWatch->start();
+        } else if (!empty) {
+            m_serialWatch->stop();
+        }
+    }
     // The session restore's "these logs could not be reopened" sentence is spent the
     // moment anything opens, and this is the one place that knows. It matters more than
     // it did for the label this replaced: that label was seen once and then covered for
@@ -2097,6 +2152,8 @@ void MainWindow::updateActionStates()
         m_copyAction->setEnabled(onLog);
     if (m_copyColumnsAction)
         m_copyColumnsAction->setEnabled(onLog);
+    if (m_copyMessageAction)
+        m_copyMessageAction->setEnabled(onLog);
     if (m_selectAllAction)
         m_selectAllAction->setEnabled(onLog);
     if (m_exportVisibleAction)
@@ -2138,6 +2195,8 @@ void MainWindow::updateActionStates()
     // Find is the deliberate EXCEPTION to the onLog rule above: a config editor searches
     // too, so these stay enabled on either kind of page. The comment above still governs
     // why they are not gated on the query being non-empty.
+    if (m_jumpToTimeAction)
+        m_jumpToTimeAction->setEnabled(onLog);
     const bool canFind = hasFile || editor != nullptr;
     if (m_findAction)
         m_findAction->setEnabled(canFind);
@@ -2426,7 +2485,8 @@ void MainWindow::chooseRemoteToOpen()
     // openRemoteBookmark(), so its cadence and tail-start apply; everything else through
     // openFile(), whose priming carries a discovered device's type and a telnet host's preset.
     HostBookmarkStore store(HostBookmarkStore::defaultDir());
-    RemoteBrowserDialog dialog(&store, this);
+    RemoteBrowserDialog dialog(
+        &store, QSettings().value(QLatin1String(kRecentRemotesKey)).toStringList(), this);
     const bool accepted = dialog.exec() == QDialog::Accepted;
     refreshRemoteHostsMenu(); // the dialog may have saved or removed a host or a type
     if (!accepted)
@@ -2509,7 +2569,7 @@ void MainWindow::refreshRemoteHostsMenu()
             }
             // An empty `path` is the whole of how a row says it has no log to open.
             welcome.append({label, tr("No log remembered on %1 yet").arg(name),
-                            QString(), name, QString()});
+                            QString(), name, QString(), QString()});
             continue;
         }
         // One flat entry per remembered log rather than a submenu per host: a host
@@ -2523,7 +2583,7 @@ void MainWindow::refreshRemoteHostsMenu()
                         [this, name, path] { openRemoteBookmark(name, path); });
             }
             welcome.append({label, host.locationFor(path).toString(), QString(),
-                            name, path});
+                            name, path, QString()});
         }
     }
 
@@ -2565,46 +2625,48 @@ void MainWindow::refreshSerialMenu()
                             "Built-in ports are not listed."));
     }
 
-    for (const SerialDeviceInfo &info : devices) {
-        const QString id = stableIdFor(info);
-        QStringList paths;
-        for (const SerialDeviceBookmark &b : remembered) {
-            if (b.id == id) {
-                paths = b.paths;
-                break;
-            }
-        }
-        const QString label = serialDeviceLabel(info);
-
-        if (paths.isEmpty()) {
-            // A device with no remembered log opens the form pre-filled rather than guessing at a
-            // path. The trailing "..." is what says so, exactly as a saved host with no log does.
-            QAction *action = m_serialMenu->addAction(QStringLiteral("%1...").arg(label));
-            action->setToolTip(tr("No log remembered on %1 yet").arg(label));
-            // LOOKED UP AT ACTIVATION, NEVER CAPTURED — and here that matters more than it does
-            // for a saved host: a replug between the menu opening and the click is exactly the
-            // event this menu exists for, and a captured device may be gone or renumbered.
-            connect(action, &QAction::triggered, this, [this, id] { openSerialDevice(id, QString()); });
-            continue;
-        }
-        for (const QString &path : paths) {
-            // One flat entry per remembered log rather than a submenu per device: a board usually
-            // has one or two logs worth reopening, and a submenu that deep costs a hover and a
-            // second aim for a single click's worth of choice.
-            QString entry = QStringLiteral("%1: %2").arg(label, path);
-            entry.replace(u'&', QLatin1String("&&")); // a menu reads '&' as a mnemonic
-            QAction *action = m_serialMenu->addAction(entry);
-            action->setToolTip(QStringLiteral("serial://%1%2").arg(id, path));
-            connect(action, &QAction::triggered, this, [this, id, path] {
-                openSerialDevice(id, path);
-            });
-        }
+    for (const SerialEntry &entry : serialEntriesFor(devices, remembered)) {
+        QString text = entry.label;
+        text.replace(u'&', QLatin1String("&&")); // a menu reads '&' as a mnemonic; a list row does not
+        QAction *action = m_serialMenu->addAction(text);
+        action->setToolTip(entry.tooltip);
+        // LOOKED UP AT ACTIVATION, NEVER CAPTURED — and here that matters more than it does
+        // for a saved host: a replug between the menu opening and the click is exactly the
+        // event this menu exists for, and a captured device may be gone or renumbered. An
+        // empty path opens the form pre-filled rather than guessing at one.
+        const QString id = entry.deviceId;
+        const QString path = entry.path;
+        connect(action, &QAction::triggered, this, [this, id, path] { openSerialDevice(id, path); });
     }
 
     m_serialMenu->addSeparator();
     QAction *settings = m_serialMenu->addAction(tr("Se&ttings..."));
     settings->setObjectName(QStringLiteral("serialSettingsAction")); // findChild, for tests
     connect(settings, &QAction::triggered, this, &MainWindow::chooseSerialSettings);
+}
+
+void MainWindow::refreshWelcomeSerial()
+{
+    if (!m_welcome)
+        return;
+    // The hardware is looked at every tick; the remembered logs come from m_serialDevices,
+    // which is refreshed where serial.json is written — never a file parse per tick.
+    const QVector<SerialEntry> entries =
+        serialEntriesFor(availableSerialDevices(), m_serialDevices);
+    if (entries == m_lastWelcomeSerial)
+        return; // the change guard: nothing plugged in or out, nothing remembered or forgotten
+    m_lastWelcomeSerial = entries;
+    QVector<WelcomeView::Entry> rows;
+    rows.reserve(entries.size());
+    for (const SerialEntry &e : entries) {
+        WelcomeView::Entry row;
+        row.label = e.label; // unescaped: a list row shows '&' as itself
+        row.tooltip = e.tooltip;
+        row.path = e.path;
+        row.deviceId = e.deviceId;
+        rows.append(row);
+    }
+    m_welcome->setSerial(rows);
 }
 
 void MainWindow::chooseSerialSettings()
@@ -2657,6 +2719,8 @@ void MainWindow::openSerialDevice(const QString &deviceId, const QString &path)
         return;
     }
     rememberSerialPath(deviceId, path);
+    // serial.json just moved, and the welcome page reads the remembered logs from this copy.
+    m_serialDevices = SerialProfileStore(SerialProfileStore::defaultDir()).devices();
     primeSerialProfile(*location);
     openFile(location->toString());
 }
@@ -3486,6 +3550,14 @@ void MainWindow::buildIndexController(DocumentContext *ctx)
     ctx->indexing = true;
     ctx->progressPercent = 0;
     m_progressBar->setRange(0, 100);
+    // A fresh open is not the active tab yet — showView() makes it so and
+    // updateActionStates() shows the box then. A reload and a resume from waiting
+    // rebuild the scan of a tab that may already BE in front, which nothing else would
+    // show the box for: the scan ran with no progress and no way to stop it.
+    if (ctx == activeContext()) {
+        m_progressBar->setValue(0);
+        m_progressBox->setVisible(true);
+    }
     // A reload has views already; a fresh open makes them below, and createView() asks
     // for the notice itself.
     refreshScanNotice(ctx);
@@ -4162,6 +4234,13 @@ void MainWindow::onIndexFinished(DocumentContext *ctx, bool cancelled)
 {
     Document *doc = ctx->doc.get();
     ctx->indexing = false;
+    if (ctx->resumeScan) {
+        // The line LiveController writes after an inline resume, kept greppable in the
+        // same shape now that the scan is a worker's (DiagnosticLog.h).
+        ctx->resumeScan = false;
+        diagLog("wait", QStringLiteral("%1 is back — resumed, records=%2")
+                            .arg(doc->path()).arg(doc->index().records.size()));
+    }
     updateTabTitles(ctx);
     refreshScanNotice(ctx); // the scan is over: every view drops the notice
     const bool isActive = ctx == activeContext();
@@ -4490,11 +4569,26 @@ void MainWindow::resumeOrSettleDocument(DocumentContext *ctx)
     const bool settleFormat = !doc->formatSettled();
     ManualFormatProvider provider(ctx->settings.pattern);
 
+    // A LOG COMING BACK FROM WAITING IS SCANNED ON A WORKER, exactly as an ordinary open
+    // and a reload are. That is every archived and every remote log's first arrival
+    // (M17 opens them all waiting), and resume() used to index the whole spool inline,
+    // here, on the GUI thread: a 40 MB zip member froze the window for ~0.4 s with no
+    // notice and no progress, on top of the wait for the tick that noticed it — while
+    // the same file opened plainly scanned behind "Indexing … %" with the window live.
+    //
+    // ONLY from waiting. The other caller is LiveController::settleFirstBytes(), a log
+    // that opened EMPTY receiving its first bytes, which can be reached from inside
+    // onIndexFinished() — i.e. from inside the IndexController's own `finished` — where
+    // tearing the workers down would delete the controller that is emitting. That log
+    // is new by definition, so its first bytes are few and the inline scan is cheap.
+    const bool scanOnWorker = doc->isWaiting();
+
     ctx->model->beginFilterReset();
     if (ctx->digestModel)
         ctx->digestModel->beginFilterReset();
-    const bool ok = doc->resume(provider);
-    if (ok) {
+    const bool ok = doc->resume(provider, scanOnWorker ? Document::ResumeScan::Deferred
+                                                       : Document::ResumeScan::Inline);
+    if (ok && !scanOnWorker) {
         // The intern tables were built from scratch, exactly as after a rotation — and
         // so was the digest, which resume() cleared along with the filtered subset.
         doc->refreshHighlighting();
@@ -4510,9 +4604,27 @@ void MainWindow::resumeOrSettleDocument(DocumentContext *ctx)
     if (!ok)
         return;
 
+    if (scanOnWorker) {
+        // rebuildDocument()'s order: the live watch must not tick into a document whose
+        // index a worker is about to fill, and onIndexFinished() re-arms it. We are inside
+        // that controller's resumeRequested, which is a supported place to delete it —
+        // the Chosen branch below always has — and it checks a QPointer on the way out.
+        //
+        // The controller is BUILT here and STARTED at the end, so ctx->indexing is true
+        // across the format block: persistFileSettings() reads that as "the run selection
+        // is not known yet" and leaves the stored one alone, where an empty index would
+        // otherwise read as "all runs". A Chosen outcome rebuilds the document and
+        // destroys this controller unstarted, which is why it is not started first.
+        ctx->stopWorkers();
+        buildIndexController(ctx);
+        ctx->resumeScan = true;
+        diagLog("wait", QStringLiteral("%1 is back — indexing on a worker")
+                            .arg(doc->path()));
+    }
+
     for (DocumentView *v : std::as_const(ctx->views)) {
         v->logView()->setPlaceholderText(QString());
-        if (v->logView()->following())
+        if (!scanOnWorker && v->logView()->following())
             v->logView()->followTail();
     }
 
@@ -4591,8 +4703,18 @@ void MainWindow::resumeOrSettleDocument(DocumentContext *ctx)
             // Safe to use the active-context form, because the dialog was only offered
             // when this context IS the active one.
             ctx->formatNotice.clear();
-            applySettings(settled);
-            return; // ctx and doc are gone; applySettings reopened the file
+            {
+                // The scan built above for a resume from waiting is still unstarted.
+                // A new pattern or encoding rebuilds the document, which destroys it and
+                // scans again; a choice that changed only the zone or the display does
+                // not, and then this one has to run or the tab stays empty for good.
+                const QPointer<IndexController> pending =
+                    scanOnWorker ? ctx->controller : nullptr;
+                applySettings(settled);
+                if (pending)
+                    pending->start(); // idempotent if somebody already started it
+            }
+            return; // ctx and doc may be gone; applySettings reopened the file
         case FormatOutcome::Declined:
             // Either the user closed the dialog, or there was nobody to show one to. The
             // log stays readable as plain text and the status bar says where to fix it;
@@ -4600,6 +4722,16 @@ void MainWindow::resumeOrSettleDocument(DocumentContext *ctx)
             ctx->formatNotice = tr("format not recognised — File ▸ Preferences…");
             break;
         }
+    }
+
+    if (scanOnWorker) {
+        // Everything after the scan — runs, filters, highlights, the digest, the panes,
+        // the column seed, the views sent to the end, and the watch re-armed — is
+        // onIndexFinished()'s, reached by the same signal an ordinary open reaches it by.
+        updateTabTitles(ctx);
+        updateStatus();
+        ctx->controller->start();
+        return;
     }
 
     // The panes describe the ACTIVE document only; a log arriving in a background tab
@@ -5081,6 +5213,70 @@ void MainWindow::changeEvent(QEvent *event)
         clearUnseenMatch(activeContext());
 }
 
+void MainWindow::jumpToTime()
+{
+    LogView *view = activeLogView();
+    LogModel *model = activeModel();
+    Document *doc = activeDocument();
+    if (!view || !model || !doc)
+        return;
+    // Every refusal goes to the TRANSIENT channel and never to m_statusLabel, which
+    // updateStatus() rewrites from the active document on every ingest tick.
+    constexpr int kNoticeMs = 5000;
+    if (doc->format().dateGroup < 0) {
+        statusBar()->showMessage(
+            tr("This log's format has no timestamp, so there is no time to go to."),
+            kNoticeMs);
+        return;
+    }
+    const RecordIndex &rows = model->viewGeometry();
+    const int last = lastTimestampedViewRow(rows);
+    if (last < 0) {
+        statusBar()->showMessage(tr("No record in view carries a time to go to."), kNoticeMs);
+        return;
+    }
+
+    // Pre-filled with where the reader IS: the selected record's time, else the first
+    // timestamped row in view. A jump is usually a correction of a few minutes, and
+    // digits that start from the log's own date need only the tail edited.
+    qint64 initial = Record::kNoTimestamp;
+    const int current = view->currentRecord();
+    if (current >= 0 && current < rows.recordCount())
+        initial = rows.records.at(current).timestamp;
+    if (initial == Record::kNoTimestamp)
+        initial = rows.records.at(firstViewRowAtOrAfter(rows, std::numeric_limits<qint64>::min()))
+                      .timestamp;
+
+    JumpToTimeDialog::Terms terms;
+    terms.zone = doc->displayZone();
+    terms.mode = doc->timeDisplay();
+    terms.baseMs = TimeTerms::secondsBaseMs(*doc);
+    terms.hasMillis = doc->format().impliedDateFormat.hasMillis;
+    // The dialog runs the event loop: nothing held across it may be trusted afterwards.
+    // The view and the document are re-fetched, and the answer is in instants, which
+    // mean the same thing whatever moved.
+    const QPointer<LogView> asked = view;
+    const std::optional<qint64> target = JumpToTimeDialog::ask(terms, initial, this);
+    if (!target || !asked || asked != activeLogView())
+        return;
+    model = activeModel();
+    if (!model)
+        return;
+    const RecordIndex &now = model->viewGeometry();
+    int row = firstViewRowAtOrAfter(now, *target);
+    if (row < 0) {
+        row = lastTimestampedViewRow(now);
+        if (row < 0)
+            return;
+        statusBar()->showMessage(
+            tr("Nothing in view is at or after that time; showing the last record that is "
+               "earlier."),
+            kNoticeMs);
+    }
+    asked->jumpToRecord(row);
+    asked->setFocus();
+}
+
 void MainWindow::runFind(bool forward, bool fromStart)
 {
     // Find runs over the view whose bar asked for it. Focusing that bar already made
@@ -5516,6 +5712,20 @@ void MainWindow::buildRecordMenu(QMenu *menu, DocumentView *view, int viewRow, i
     const bool hasPriority = prio != Priority::Unknown;
     const bool hasTime = fmt.dateGroup > 0 && rec.timestamp != Record::kNoTimestamp;
 
+    // The message's FIRST line, read through the very function the message-text axis
+    // matches against (Document::messageText), so a rule built from it is guaranteed
+    // to match the record it was made from. The first line only: the axis is a
+    // substring match over the whole message, so it still matches a multi-line record,
+    // and a stack trace's twenty lines are not a pattern anybody would edit. An
+    // unparsed line has no %m, and messageText() answers its whole text, which the
+    // axis searches too — so it is offered there as well.
+    QString message = doc->messageText(rec);
+    if (const qsizetype nl = message.indexOf(QLatin1Char('\n')); nl >= 0)
+        message.truncate(nl);
+    while (!message.isEmpty() && message.back().isSpace())
+        message.chop(1);
+    const bool hasMessage = !message.isEmpty();
+
     // A multi-record selection contributes exactly one item: the two bounds it
     // already names. Everything else reads the record that was clicked, because the
     // union of five records' subsystems is not a gesture anyone means.
@@ -5538,8 +5748,9 @@ void MainWindow::buildRecordMenu(QMenu *menu, DocumentView *view, int viewRow, i
     // Which axis the clicked column names leads the menu. The CONTENTS do not depend
     // on the column: a menu whose items move is learnable, one whose items appear and
     // disappear with the column is not.
-    enum class Axis { Subsystem, Thread, Priority, Time };
-    QVector<Axis> order{Axis::Subsystem, Axis::Thread, Axis::Priority, Axis::Time};
+    enum class Axis { Subsystem, Thread, Priority, Time, Message };
+    QVector<Axis> order{Axis::Subsystem, Axis::Thread, Axis::Priority, Axis::Time,
+                        Axis::Message};
     if (column >= 0 && column < fmt.fields.size()) {
         std::optional<Axis> clicked;
         switch (fmt.fields.at(column).role) {
@@ -5547,6 +5758,7 @@ void MainWindow::buildRecordMenu(QMenu *menu, DocumentView *view, int viewRow, i
         case FieldRole::Thread:   clicked = Axis::Thread; break;
         case FieldRole::Priority: clicked = Axis::Priority; break;
         case FieldRole::Date:     clicked = Axis::Time; break;
+        case FieldRole::Message:  clicked = Axis::Message; break;
         default: break;
         }
         if (clicked) {
@@ -5625,6 +5837,8 @@ void MainWindow::buildRecordMenu(QMenu *menu, DocumentView *view, int viewRow, i
                     [this, selLo, selHi] { m_filterPane->setTimeRange(selLo, selHi); });
             }
             break;
+        case Axis::Message:
+            break; // highlight only; the Filters pane's message axis is a typed search
         }
     }
 
@@ -5673,17 +5887,53 @@ void MainWindow::buildRecordMenu(QMenu *menu, DocumentView *view, int viewRow, i
         }
         case Axis::Time:
             break; // one record names one instant, and a rule needs two bounds
+        case Axis::Message: {
+            if (!hasMessage)
+                break;
+            // Plain text, case-sensitive: the literal line, nothing to escape, and
+            // editable in the pane like any typed text rule.
+            MatchCriteria c;
+            c.text.enabled = true;
+            c.text.matcher.set(message, false, Qt::CaseSensitive);
+            highlight(tr("Highlight This Message"), "recordHighlightMessage", c);
+            break;
+        }
         }
     }
 
     // The clipboard actions live here too — a record menu is where people look for
     // them, and these are the window's own, so the shortcuts stay visible beside them.
-    if (m_copyAction && m_copyColumnsAction) {
-        if (filterSection || highlightSection)
-            menu->addSeparator();
+    if (filterSection || highlightSection)
+        menu->addSeparator();
+    if (m_copyAction && m_copyColumnsAction && m_copyMessageAction) {
         menu->addAction(m_copyAction);
         menu->addAction(m_copyColumnsAction);
+        menu->addAction(m_copyMessageAction);
     }
+    // The whole of the CLICKED record in a window of its own (SPEC.md §5): offered for
+    // every record, not only one the table cut short, because a line too long for its
+    // column is the commoner case and the table has no other way to show it at once.
+    // The view and the row are taken now; the action fires after the menu has closed.
+    const QPointer<DocumentView> target(view);
+    add(tr("Show &Whole Record…"), "recordShowWhole", [this, target, viewRow] {
+        if (target)
+            showWholeRecord(target, viewRow);
+    });
+}
+
+void MainWindow::showWholeRecord(DocumentView *view, int viewRow)
+{
+    if (!view || !view->context() || !view->context()->doc)
+        return;
+    LogView *log = view->logView();
+    if (viewRow < 0 || viewRow >= log->header()->model()->rowCount())
+        return;
+    const QString text = log->recordText(viewRow);
+    auto *dlg = new RecordViewDialog(
+        tr("Record %1 — %2").arg(viewRow + 1)
+            .arg(logSourceDisplayName(view->context()->doc->path())),
+        text, log->font(), this);
+    dlg->show();
 }
 
 void MainWindow::showRecordMenu(DocumentView *view, int viewRow, int column,
@@ -5728,6 +5978,15 @@ void MainWindow::activateRecordColumn(DocumentView *view, int viewRow, int colum
     switch (fields.at(column).role) {
     case FieldRole::Logger: wanted = "recordShowOnlySubsystem"; break;
     case FieldRole::Thread: wanted = "recordShowOnlyThread"; break;
+    case FieldRole::Message:
+        // The "double-click to show it whole" a cut record's last line offers (SPEC.md
+        // §5) — and ONLY for such a record. On a record the table shows in full the
+        // message cell answers nothing, as it always has: a window appearing under a
+        // double-click aimed at nothing in particular is a window nobody asked for.
+        if (!view->logView()->recordIsCut(viewRow))
+            return;
+        wanted = "recordShowWhole";
+        break;
     default: return;
     }
     triggerRecordMenuItem(view, viewRow, column, wanted);
@@ -5794,6 +6053,14 @@ void MainWindow::rememberRecentFile(const QString &path)
     while (recent.size() > kMaxRecentFiles)
         recent.removeLast();
     settings.setValue(QLatin1String(kRecentFilesKey), recent);
+
+    // The machine too, when the log is on one Open Remote can list — whichever route opened
+    // it (that dialog, Remote Hosts, the welcome page, Open Recent, the command line).
+    const QStringList machines =
+        settings.value(QLatin1String(kRecentRemotesKey)).toStringList();
+    const QStringList updated = withRecentRemoteMachine(machines, path);
+    if (updated != machines)
+        settings.setValue(QLatin1String(kRecentRemotesKey), updated);
     refreshRecentFilesMenu();
 }
 
@@ -5814,7 +6081,8 @@ void MainWindow::refreshRecentFilesMenu()
             // The label VERBATIM: the '&' doubling below is a QMenu mnemonic escape and
             // must not travel, or a log whose name carries an ampersand shows a literal
             // "&&" on the page — silently, and only for those logs.
-            welcome.append({labels.at(i), recent.at(i), recent.at(i), QString(), QString()});
+            welcome.append({labels.at(i), recent.at(i), recent.at(i), QString(), QString(),
+                            QString()});
         }
         m_welcome->setRecent(welcome);
     }
@@ -5874,7 +6142,11 @@ void MainWindow::refreshRecentFilesMenu()
 
 void MainWindow::clearRecentFiles()
 {
-    QSettings().remove(QLatin1String(kRecentFilesKey));
+    QSettings settings;
+    settings.remove(QLatin1String(kRecentFilesKey));
+    // Forgetting what was opened forgets it everywhere it is remembered, or the order of Open
+    // Remote would go on saying which machines these were with nothing left to clear it.
+    settings.remove(QLatin1String(kRecentRemotesKey));
     refreshRecentFilesMenu(); // which repaints the menu and the welcome screen alike
 }
 

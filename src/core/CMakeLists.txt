@@ -37,6 +37,13 @@ add_library(loftail_core STATIC
     Priority.h
     Encoding.h
     TimeDisplay.h
+    # What a typed time means in the terms the timestamp column shows, shared by the
+    # filter/highlight time axis and Go to Time so the two cannot read the same digits
+    # as two different instants; and the jump's own scan (SPEC.md §5).
+    TimeTerms.cpp
+    TimeTerms.h
+    TimeJump.cpp
+    TimeJump.h
     Record.h
     Decoder.cpp
     Decoder.h
@@ -347,6 +354,10 @@ target_sources(loftail_core PRIVATE
     # one. Pure data plus its JSON, kept in hosts.json beside the saved hosts.
     RemoteType.cpp
     RemoteType.h
+    # The machines remote logs were most recently opened on, which File ▸ Open Remote lists
+    # first. Pure: the list is kept beside the recent files and handed to the dialog.
+    RecentRemotes.cpp
+    RecentRemotes.h
     # Which of what a discovery found belongs to a type, and the WS-Discovery messages ONVIF
     # is found with. Pure and always compiled: the platform browse APIs decide what is on the
     # network, these decide what is shown, and they are what tst_discoverymatch and

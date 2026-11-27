@@ -22,6 +22,7 @@
 #include "DocumentContext.h"
 #include "FormatSettings.h"
 #include "HostBookmarkStore.h"
+#include "SerialDevices.h"
 #include "SerialProfileStore.h"
 #include "LogFileStore.h"
 #include "LogSettingsStore.h"
@@ -144,6 +145,11 @@ public:
     // are there.
     void buildRecordMenu(QMenu *menu, DocumentView *view, int viewRow, int column);
 
+    // The clicked record, whole, in a non-modal window of its own (RecordViewDialog,
+    // SPEC.md §5). The record menu's Show Whole Record, and a double-click on the message
+    // of a record the table cut short.
+    void showWholeRecord(DocumentView *view, int viewRow);
+
     // File ▸ Restart App (Ctrl+R). Runs the active log's restart script and shows what it
     // did (SPEC.md §4); with none configured, explains and offers Preferences.
     //
@@ -233,6 +239,12 @@ private slots:
     // The serial devices plugged in right now, rebuilt on aboutToShow rather than from a timer —
     // see the .cpp for why that IS the refresh schedule rather than a shortcut.
     void refreshSerialMenu();
+    // The welcome page's serial section (SPEC.md §3): the devices plugged in, from the same
+    // serialEntriesFor() the menu is built from. Called by m_serialWatch while the page is
+    // up, and RETURNS EARLY WHEN NOTHING MOVED — the page is on screen continuously, so it
+    // cannot be built on aboutToShow as the menu is, and rebuilding the list per tick would
+    // drop the reader's selection under them once every two seconds.
+    void refreshWelcomeSerial();
     void chooseSerialSettings();
 
     // Open a log on a device. An empty `path` is the whole of how a menu row says the device has
@@ -287,6 +299,11 @@ private slots:
     // Walk the visible rows for the Find bar's query and move the selection
     // (SPEC.md §5); changes no filter state.
     void runFind(bool forward, bool fromStart);
+    // Edit ▸ Go to Time… (SPEC.md §5): ask for a time in the terms the time column shows,
+    // then land the active log view on the first visible record at or after it. Every
+    // way it cannot is SAID, on the transient status channel, rather than the action
+    // being disabled — a disabled QAction swallows Ctrl+G with no feedback at all.
+    void jumpToTime();
     // Turn the Find bar's standing query into a highlight rule on the message-text axis
     // and append it (SPEC.md §5, §7). The window's job rather than the view's because a
     // rule belongs to the DOCUMENT and is edited in the Highlighters pane (invariant #7).
@@ -825,6 +842,13 @@ private:
     // The remembered devices, kept so relabelTabs() needs no serial.json parse per tab change —
     // m_hostBookmarks beside it exists for the same reason.
     QVector<SerialDeviceBookmark> m_serialDevices;
+    // Polls the plugged-in devices for the welcome page, and ONLY while that page is the one
+    // shown (updateEmptyState()) — the first timer in the window that runs with nothing open,
+    // so it must not also run behind open tabs. Null in a build without serial support.
+    QTimer *m_serialWatch = nullptr;
+    // What the welcome page last showed, which is the whole of the change guard: the tick
+    // compares against it and writes nothing when the two are equal (updateTabTitles()'s rule).
+    QVector<SerialEntry> m_lastWelcomeSerial;
     // Answers the questions a remote open asks (host key, password). Owned here
     // because it puts up dialogs parented to this window.
     std::unique_ptr<GuiSshPrompter> m_sshPrompter;
@@ -834,12 +858,16 @@ private:
     QAction *m_newViewAction = nullptr; // Window ▸ New View (a second view on one file)
     QAction *m_copyAction = nullptr;
     QAction *m_copyColumnsAction = nullptr;
+    QAction *m_copyMessageAction = nullptr;
     QAction *m_selectAllAction = nullptr; // Edit ▸ Select All (every record IN VIEW)
     // Edit ▸ Find / Find Next / Find Previous. All three act on the active view's own
     // Find bar, so all three follow the active tab exactly as the copy actions above do.
     QAction *m_findAction = nullptr;
     QAction *m_findNextAction = nullptr;
     QAction *m_findPreviousAction = nullptr;
+    // Edit ▸ Go to Time… (Ctrl+G, SPEC.md §5). Enabled on a log page and on nothing
+    // else it could be asked: it lands in the active LOG view.
+    QAction *m_jumpToTimeAction = nullptr;
     QAction *m_reconnectAction = nullptr;
     QAction *m_reloadAction = nullptr;
     QAction *m_followAction = nullptr; // View ▸ Follow Tail (return-to-bottom, M6)

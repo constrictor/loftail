@@ -37,6 +37,8 @@
 #include <QVBoxLayout>
 #include <QVariant>
 
+#include <algorithm>
+
 namespace loftail {
 
 namespace {
@@ -74,6 +76,12 @@ constexpr int kColumnStretch = 10;
 // though the remote list has no cap of its own and does scroll past ten.
 constexpr int kVisibleRows = 10;
 
+// The serial list is its own, SHORTER, height: a desk holds one or two boards, not ten,
+// and this section comes and goes with the hardware (SPEC.md §3) — ten rows of mostly
+// nothing appearing when an adapter is plugged in would push the page about for a list
+// that is nearly always one line. It scrolls past four like any list.
+constexpr int kSerialVisibleRows = 4;
+
 // Between the empty-state message and the edge of the viewport it is centred in.
 constexpr int kEmptyInset = 8;
 
@@ -86,6 +94,7 @@ constexpr int kSectionGap = 12;
 constexpr int kAddressRole = Qt::UserRole;
 constexpr int kHostRole    = Qt::UserRole + 1;
 constexpr int kPathRole    = Qt::UserRole + 2;
+constexpr int kDeviceRole  = Qt::UserRole + 3;
 
 // The application mark, beside the name (SPEC.md §3).
 //
@@ -138,6 +147,17 @@ void layOutEmptyLabel(QListWidget *list, QLabel *empty)
 // item data; nothing ever reads a row back by its visible text.
 void fillList(QListWidget *list, QLabel *empty, const QVector<WelcomeView::Entry> &entries)
 {
+    // The row the reader had picked, by what it OPENS rather than by its index: the serial
+    // list is rebuilt while it is on screen, and a device plugged in above the selection
+    // would otherwise move the highlight onto a different board under a still pointer.
+    const QListWidgetItem *was = list->currentItem();
+    const QString wasDevice = was ? was->data(kDeviceRole).toString() : QString();
+    const QString wasPath = was ? was->data(kPathRole).toString() : QString();
+    const QString wasAddress = was ? was->data(kAddressRole).toString() : QString();
+    const QString wasHost = was ? was->data(kHostRole).toString() : QString();
+    const bool hadCurrent = was != nullptr; // `was` is freed by clear() below
+    const bool hadSelection = was && was->isSelected();
+
     list->clear();
     for (const WelcomeView::Entry &e : entries) {
         auto *item = new QListWidgetItem(e.label, list);
@@ -148,12 +168,29 @@ void fillList(QListWidget *list, QLabel *empty, const QVector<WelcomeView::Entry
         item->setData(kAddressRole, e.address);
         item->setData(kHostRole, e.hostName);
         item->setData(kPathRole, e.path);
+        item->setData(kDeviceRole, e.deviceId);
+    }
+    if (hadCurrent) {
+        for (int i = 0; i < list->count(); ++i) {
+            QListWidgetItem *item = list->item(i);
+            if (item->data(kDeviceRole).toString() == wasDevice
+                && item->data(kPathRole).toString() == wasPath
+                && item->data(kAddressRole).toString() == wasAddress
+                && item->data(kHostRole).toString() == wasHost) {
+                list->setCurrentItem(item, hadSelection ? QItemSelectionModel::ClearAndSelect
+                                                        : QItemSelectionModel::NoUpdate);
+                break;
+            }
+        }
     }
     // A LABEL over the viewport and never a row, which is HighlighterPane's rule for its
     // rule table and is here for the same reason: a row is an entry to everything that
-    // walks rows, and nothing in a list has a way of being uncountable.
-    layOutEmptyLabel(list, empty);
-    empty->setVisible(entries.isEmpty());
+    // walks rows, and nothing in a list has a way of being uncountable. The serial list
+    // has none — its section is hidden instead.
+    if (empty) {
+        layOutEmptyLabel(list, empty);
+        empty->setVisible(entries.isEmpty());
+    }
 }
 
 } // namespace
@@ -176,7 +213,7 @@ QLabel *WelcomeView::makeEmptyLabel(QListWidget *list, const QString &text,
 
 QLayout *WelcomeView::buildSection(QWidget *parent, const QString &heading,
                                    QPushButton *action, QPushButton *listAction,
-                                   QListWidget *list)
+                                   QListWidget *list, int rows)
 {
     // BUTTONS TO THE LEFT OF THE LIST, top-aligned with it, which is Kate's arrangement
     // and the reason it reads as a page rather than as a form: the thing you do sits
@@ -222,7 +259,7 @@ QLayout *WelcomeView::buildSection(QWidget *parent, const QString &heading,
     // A FIXED height, not a minimum: this is what stops the two lists absorbing the whole
     // window between them and leaves the page something to centre. A list with more rows
     // than fit scrolls, which is what a list is for.
-    list->setFixedHeight(measuredRowHeight(list) * kVisibleRows + 2 * list->frameWidth());
+    list->setFixedHeight(measuredRowHeight(list) * rows + 2 * list->frameWidth());
     // Zebra, so a long address is read across without losing the row. Qt's own
     // AlternatingRowColors alone is not enough — see applyThemeColours(), which supplies
     // the colour, because nothing obliges a theme to make AlternateBase differ from Base.
@@ -363,7 +400,8 @@ WelcomeView::WelcomeView(QWidget *parent) : QWidget(parent)
     m_recent->viewport()->installEventFilter(this);
     m_recent->installEventFilter(this);
 
-    layout->addLayout(buildSection(column, tr("Recent logs"), open, m_clearRecent, m_recent));
+    layout->addLayout(buildSection(column, tr("Recent logs"), open, m_clearRecent, m_recent,
+                                   kVisibleRows));
     layout->addSpacing(fontMetrics().height());
 
     // --- Remote hosts --------------------------------------------------------------
@@ -388,8 +426,35 @@ WelcomeView::WelcomeView(QWidget *parent) : QWidget(parent)
     m_remotes->installEventFilter(this);
 
     remoteOuter->addLayout(buildSection(m_remoteSection, tr("Remote hosts"), openRemote,
-                                        nullptr, m_remotes));
+                                        nullptr, m_remotes, kVisibleRows));
     layout->addWidget(m_remoteSection);
+
+    // --- Serial devices ------------------------------------------------------------
+
+    // A widget of its own for the same reason the remote half is: it is shown and hidden as
+    // a unit, and here that happens WHILE THE PAGE IS UP, as adapters are plugged in and
+    // pulled out. Its own leading spacing lives inside it, so a hidden section leaves no gap.
+    m_serialSection = new QWidget(column);
+    m_serialSection->setObjectName(QStringLiteral("welcomeSerialSection")); // findChild, for tests
+    auto *serialOuter = new QVBoxLayout(m_serialSection);
+    serialOuter->setContentsMargins(0, fontMetrics().height(), 0, 0);
+
+    auto *serialSettings = new QPushButton(tr("Serial Settings..."), m_serialSection);
+    serialSettings->setObjectName(QStringLiteral("welcomeSerialSettings")); // findChild, for tests
+    serialSettings->setToolTip(tr("How loftail signs in to a device and what it runs there"));
+    connect(serialSettings, &QPushButton::clicked, this, &WelcomeView::serialSettingsRequested);
+
+    m_serial = new QListWidget(m_serialSection);
+    m_serial->setObjectName(QStringLiteral("welcomeSerialList")); // findChild, for tests
+    connect(m_serial, &QListWidget::itemActivated, this, &WelcomeView::activateSerial);
+    m_serial->installEventFilter(this);
+
+    serialOuter->addLayout(buildSection(m_serialSection, tr("Serial devices"), serialSettings,
+                                        nullptr, m_serial, kSerialVisibleRows));
+    layout->addWidget(m_serialSection);
+    // Nothing is plugged in until somebody says so: the section starts hidden, and a
+    // build with no serial support never shows it at all.
+    m_serialSection->setVisible(false);
 
     layout->addStretch(1);
 
@@ -397,9 +462,11 @@ WelcomeView::WelcomeView(QWidget *parent) : QWidget(parent)
     // both lists start at one x — the whole point of putting the buttons beside the
     // lists rather than under them. Done after both exist, since the number is the wider
     // of the two hints.
-    const int buttonWidth = qMax(open->sizeHint().width(), openRemote->sizeHint().width());
+    const int buttonWidth = std::max({open->sizeHint().width(), openRemote->sizeHint().width(),
+                                      serialSettings->sizeHint().width()});
     open->setMinimumWidth(buttonWidth);
     openRemote->setMinimumWidth(buttonWidth);
+    serialSettings->setMinimumWidth(buttonWidth);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -422,6 +489,12 @@ void WelcomeView::setRecent(const QVector<Entry> &entries)
 void WelcomeView::setRemotes(const QVector<Entry> &entries)
 {
     fillList(m_remotes, m_remotesEmpty, entries);
+}
+
+void WelcomeView::setSerial(const QVector<Entry> &entries)
+{
+    fillList(m_serial, nullptr, entries);
+    m_serialSection->setVisible(!entries.isEmpty());
 }
 
 void WelcomeView::setRemotesVisible(bool on)
@@ -463,7 +536,7 @@ void WelcomeView::applyThemeColours()
     // it, since the rows then look banded on the developer's desktop and flat on the
     // user's. alternateRowColor() is a fixed step from Base toward Text and lands on
     // either theme.
-    for (QListWidget *list : {m_recent, m_remotes}) {
+    for (QListWidget *list : {m_recent, m_remotes, m_serial}) {
         QPalette pal = list->palette();
         pal.setColor(QPalette::AlternateBase, alternateRowColor(list->palette()));
         list->setPalette(pal);
@@ -489,20 +562,33 @@ void WelcomeView::activateRemote(QListWidgetItem *item)
                          item->data(kPathRole).toString());
 }
 
+void WelcomeView::activateSerial(QListWidgetItem *item)
+{
+    if (!item)
+        return;
+    // The DEVICE ID and the path, never an address built here: the receiver builds it at
+    // activation, from a device that may have been replugged since this row was drawn,
+    // and an empty path asks for the form rather than a log.
+    emit serialActivated(item->data(kDeviceRole).toString(), item->data(kPathRole).toString());
+}
+
 bool WelcomeView::eventFilter(QObject *watched, QEvent *event)
 {
     // Return and Enter on a list: see the comment over the itemActivated connections. Only
     // the PRESS is taken, and taking it is the whole of the gesture — a key's release starts
     // nothing in an item view.
-    if (event->type() == QEvent::KeyPress && (watched == m_recent || watched == m_remotes)) {
+    if (event->type() == QEvent::KeyPress
+        && (watched == m_recent || watched == m_remotes || watched == m_serial)) {
         const int key = static_cast<QKeyEvent *>(event)->key();
         if (key == Qt::Key_Return || key == Qt::Key_Enter) {
             auto *list = static_cast<QListWidget *>(watched);
             if (QListWidgetItem *item = list->currentItem(); item && item->isSelected()) {
                 if (list == m_recent)
                     activateRecent(item);
-                else
+                else if (list == m_remotes)
                     activateRemote(item);
+                else
+                    activateSerial(item);
                 return true;
             }
         }

@@ -34,6 +34,8 @@ class QHeaderView;
 class QItemSelectionModel;
 class QTimer;
 class QToolButton;
+class QPainter;
+class QVariantAnimation;
 QT_END_NAMESPACE
 
 namespace loftail {
@@ -247,6 +249,32 @@ public:
     // clipboard exactly as it was, because the clipboard is written once at the end.
     void copySelectionRaw() const;
     void copySelectionAsColumns() const;
+    // The MESSAGE of each selected record and nothing else — every continuation line of
+    // it, exactly as the Message column holds it, one record after another separated by
+    // a newline. Bounded exactly as the two above. A format with no %m has no message
+    // field, so each record contributes its whole text, as the Message column shows an
+    // unparsed line's.
+    void copySelectionMessages() const;
+
+    // One record's whole text exactly as Copy gives it — every line, whatever the display
+    // cap or the column width cut off (SPEC.md §5). Read through the source on demand and
+    // held nowhere (invariant #1). `viewRow` is this view's row, mapped through its own
+    // model, so the digest strip answers for the record its row names.
+    QString recordText(int viewRow) const;
+
+    // Whether `viewRow` is drawn cut short: past kDisplayLineCap physical lines with
+    // wrapping off, or with wrapped text left over once its capped rows are full. Exactly
+    // the records the paint overpaints with a "not shown" line, and the ones a
+    // double-click on the message opens whole (MainWindow::activateRecordColumn).
+    bool recordIsCut(int viewRow) const;
+
+    // How far past the header the sideways range reaches — the widest unwrapped message
+    // line painted so far (unwrappedMessageWidth()). Public for the tests.
+    int unwrappedContentWidth() const { return m_unwrappedContentWidth; }
+
+    // A line longer than this is still elided with wrapping off, message last or not —
+    // reachable by tooltip, Copy or Show Whole Record rather than by scrolling sideways.
+    static constexpr int kMaxUnelidedChars = 4096;
 
     // File ▸ Export Visible (SPEC.md §5, ARCHITECTURE.md §7.1.6). Writes EVERY row of
     // this view — the filtered subset, context rows included — to `path` as the log's
@@ -278,6 +306,20 @@ public:
     void setCurrentRecord(int record, bool extendSelection = false);
     int currentRecord() const { return m_current; }
     void scrollToEnd();
+
+    // Go to Time's landing (SPEC.md §5): select `record`, put its first line at the TOP
+    // of the viewport where the scroll range allows it (near the end Qt clamps, which is
+    // the "where possible"), and flash a fading band over it so the eye finds where the
+    // jump put it. The scroll goes through setSliderPosition(), the density bar click's
+    // route, so it is the user scrolling and follow detaches exactly as on a drag.
+    // ORDER IS selection → geometry → scroll: in SelectedRecordOnly the selection is part
+    // of the line space, so a target line read before selecting is read against a
+    // different mapping than it is applied to.
+    void jumpToRecord(int record);
+    // How strong the fading band is right now, 0 when there is none (for tests), and how
+    // long a flash lasts end to end.
+    qreal flashStrength() const { return m_flashStrength; }
+    static constexpr int kFlashMs = 1500;
 
     // Keep this view where it is across a FILTER re-apply (SPEC.md §6). The scroll
     // position is a line index in the view's OWN line space, which a refilter remaps
@@ -580,6 +622,18 @@ private:
     // out and how far it may be drawn.
     bool messageIsLastVisibleColumn() const;
 
+    // With wrapping off: the width one physical message line is drawn and elided in —
+    // its own, up to kMaxUnelidedChars, where the message is last; the section's where a
+    // column follows it. The paint and truncatedCellText() both ask it, so they agree.
+    int unwrappedMessageWidth(const QString &line, int sectionW, bool msgLast) const;
+    void noteUnwrappedWidth(int width);
+    QString unwrappedCutText(int hiddenLines) const;
+    QString wrappedCutText() const;
+    QString sourceRecordText(int sourceRow) const;
+    // A pixel bound on the measured width as well as a character one, for a face with
+    // wide glyphs: it keeps a sideways scrollbar something a reader can drag.
+    static constexpr int kMaxUnelidedWidth = 60000;
+
     // Resolve one row's background and text color for painting (M5). Selection wins;
     // otherwise the highlight rules speak through the model's Background/Foreground
     // roles (SPEC.md §7), each falling back to the theme color — the background to an
@@ -609,6 +663,15 @@ private:
     // the other's margin.
     void layoutChrome();
     void ensureRecordVisible(int record);
+    // The records, the band and everything on them; paintEvent() is this plus the flash.
+    void paintRecords(QPainter &p, QPaintEvent *event);
+    // The Go to Time band, over whatever paintRecords() drew. Over and not under, because
+    // the record it marks is also the SELECTED record, so it has to show over the
+    // selection colour — a wash of the theme's text colour does, in both themes, where a
+    // wash of the highlight colour would vanish into it.
+    void paintFlash(QPainter &p);
+    QRect flashRect() const; // viewport rect of the flashed record, empty when off screen
+    void stopFlash();
     // Focus a record and select it WITHOUT scrolling. setCurrentRecord() is the
     // interactive form and deliberately scrolls; a filter restore must not, because
     // the scroll position is restored separately and by a different rule.
@@ -726,6 +789,8 @@ private:
     int      m_current = -1;   // focused record (drives keyboard nav + wrap)
     int      m_anchor = -1;    // range-selection anchor
     int      m_selWrapCache = -1; // memoized selWrapLines() for the current width
+    int      m_unwrappedContentWidth = 0; // widest unwrapped message line painted so far
+    bool     m_scrollRangeQueued = false; // an updateScrollBars() is posted, not yet run
 
     // What beginFilterUpdate() captured, in source ordinals. `active` doubles as the
     // in-bracket guard: while it is set, the scrollbar clamp that endResetModel()
@@ -757,6 +822,13 @@ private:
 
     bool    m_dragging = false;
     QTimer *m_autoScrollTimer = nullptr;
+
+    // The Go to Time band. Held as a SOURCE ordinal, so an append or a live filtered
+    // log's provisional-row churn does not move it onto another record; a model reset
+    // replaces the record space and drops it. The animation is built on first use.
+    int                 m_flashSource = -1;
+    qreal               m_flashStrength = 0;
+    QVariantAnimation  *m_flash = nullptr;
     int     m_autoScrollY = 0;
 
     // Estimated geometry for AlwaysOn (M2c). Only ever constructed/consulted in
