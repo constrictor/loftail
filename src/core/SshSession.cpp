@@ -43,6 +43,7 @@
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 
+#include <cstring>
 #include <mutex>
 
 namespace loftail {
@@ -339,9 +340,21 @@ struct SshSession::Impl
     // blocked in write() over there — and nothing more, because the far end stops when
     // the window is full.
     //
-    // `readStreamPos` is meaningless while `readStream` is null and is never read then.
+    // THAT BLOCKED `tail` IS WHY THE STREAM CARRIES ITS PROCESS ID (bugs.md 61). Closing a
+    // channel does not end the process behind it on every server: OpenSSH closes the pipe
+    // and the `tail` dies of SIGPIPE, but Dropbear — the sshd of most embedded images, and
+    // so of most of the servers this transport exists for — will not close a session
+    // channel until its process has exited, and a `tail` blocked writing into a window
+    // nobody will read again never exits. A stream given up on mid-file was therefore a
+    // remote process sleeping for the life of the connection, one per stall probe. The
+    // command prints its shell's PID first and `exec`s the `tail` into that same process
+    // (streamReadCommand()), so adoptReadStream() can end it by name.
+    //
+    // `readStreamPos` and `readStreamPid` are meaningless while `readStream` is null and
+    // are never read then.
     LIBSSH2_CHANNEL  *readStream = nullptr;
     qint64            readStreamPos = 0;
+    qint64            readStreamPid = 0;
 
     // Connected with Need::ExecOnly: signed in, and then STOPPED — no SFTP init, no shell
     // probe, no size ladder (SshSession.h). Such a session can run a command and nothing
@@ -384,10 +397,14 @@ struct SshSession::Impl
                 int exitCode = 0;
                 return runCommand(command, out, &exitCode);
             },
+            // ONE-SHOT AND NEVER THE STREAM: the ladder's proof read is a single byte at the
+            // end of the file, which no sequential pass follows, so a stream started for it
+            // would only be given up on again — and giving a stream up is the expensive,
+            // server-dependent thing (bugs.md 61). A bounded command ends on its own.
             [this](qint64 offset, qint64 length) {
                 QByteArray buffer;
                 buffer.resize(int(length));
-                return execRead(offset, buffer.data(), length, nullptr);
+                return execReadOnce(offset, buffer.data(), length, nullptr);
             });
     }
 
@@ -485,30 +502,48 @@ struct SshSession::Impl
     // an old one cannot be dropped without its offset being forgotten. Passing nullptr is
     // how the stream is dropped.
     //
-    // CLOSING IS WHAT KILLS THE REMOTE `tail`, which matters because the streaming command
-    // carries no `head -c` and would otherwise run to the end of the file whether or not
-    // anybody is reading. libssh2_channel_close() sends SSH_MSG_CHANNEL_CLOSE; the server
-    // closes the process's pipe; `tail` takes an EPIPE or a SIGPIPE on its next write and
-    // dies; sshd answers with its own CHANNEL_CLOSE, which is what wait_closed() is
-    // waiting for. All three calls, in that order, exactly as runCommand() ends — a bare
-    // free() leaves libssh2 to do the close itself and leaves the ordering to the version
-    // that happens to be installed.
+    // CLOSING THE CHANNEL DOES NOT END THE REMOTE `tail`, and this function used to say it
+    // did (bugs.md 61). The streaming command carries no `head -c`, so a stream given up
+    // on mid-file has a `tail` on the far end blocked writing into a channel window nobody
+    // will read again. OpenSSH answers our CHANNEL_CLOSE by closing the process's pipe,
+    // and the `tail` dies of SIGPIPE. DROPBEAR DOES NOT: it keeps a session channel open
+    // until the process behind it has exited, so the `tail` slept for the life of the
+    // connection — and Dropbear with no sftp-server is the commonest shape of the very
+    // server this transport exists for. So the process is ENDED BY NAME first, with a
+    // `kill` of the PID the stream announced (streamReadCommand()), and only then is the
+    // channel closed, waited for and freed — all three, in that order, exactly as
+    // runCommand() ends, a bare free() leaving the ordering to whichever libssh2 is
+    // installed.
     //
-    // What it costs is that abandoning a stream mid-file can block for as long as it takes
-    // the bytes already in flight to arrive: the server may have filled the channel window
-    // before it saw our close, and libssh2 reads and discards those packets while waiting.
-    // That is bounded by the session timeout like everything else here, and it is paid
-    // only on an offset the stream cannot serve — a rotation, a reopen, or the 4 KB head
-    // probe — never on the sequential path this exists for.
-    void adoptReadStream(LIBSSH2_CHANNEL *channel, qint64 startOffset)
+    // The kill is skipped where it can say nothing, which is three cases:
+    //   * the stream reached EOF — `tail` has exited, so its PID may already be somebody
+    //     else's. (The one remaining window is a `tail` finishing its last write into the
+    //     window between this check and the kill, with the PID reused in those
+    //     milliseconds; it cannot finish otherwise, since nothing here is reading.)
+    //   * the session's health latch says the link is gone — a command cannot run, and
+    //     the daemon that held the process went with the connection anyway;
+    //   * `StreamEnd::LetGo`, which teardown() passes: the connection is about to end,
+    //     which ends every process under it, and teardown runs on threads somebody is
+    //     waiting on (cutLoose(), the shutdown drain), where a round trip is pure cost.
+    //
+    // Passing nullptr is how the stream is dropped.
+    enum class StreamEnd { Kill, LetGo };
+    void adoptReadStream(LIBSSH2_CHANNEL *channel, qint64 startOffset, qint64 pid = 0,
+                         StreamEnd end = StreamEnd::Kill)
     {
         if (readStream && readStream != channel) {
+            if (end == StreamEnd::Kill && readStreamPid > 0 && !health.dead()
+                && !libssh2_channel_eof(readStream)) {
+                int exitCode = 0;
+                runCommand(killCommand(readStreamPid), nullptr, &exitCode);
+            }
             libssh2_channel_close(readStream);
             libssh2_channel_wait_closed(readStream);
             libssh2_channel_free(readStream);
         }
         readStream = channel;
         readStreamPos = startOffset;
+        readStreamPid = pid;
     }
 
     void teardown()
@@ -516,7 +551,7 @@ struct SshSession::Impl
         // FIRST, and before the session is freed: a channel belongs to a session, and
         // freeing the session out from under one is a use-after-free in libssh2 rather
         // than a leak. Same argument as the descriptor going last, from the other end.
-        adoptReadStream(nullptr, 0);
+        adoptReadStream(nullptr, 0, 0, StreamEnd::LetGo);
         adoptFile(nullptr);
         if (sftp) {
             libssh2_sftp_shutdown(sftp);
@@ -540,8 +575,12 @@ struct SshSession::Impl
 
     // Host-key verification, before a single credential is sent.
     bool verifyHostKey(SshPrompter *prompter, QString *error, SshSession::Failure *failure);
-    // Read `length` bytes at `offset` by running a command. Mode::Exec's readAt().
+    // Read `length` bytes at `offset` by running a command. Mode::Exec's readAt() for a
+    // read that is part of a forward pass: served out of a stream that outlives the call.
     qint64 execRead(qint64 offset, char *buffer, qint64 length, QString *error);
+    // The same for a read NOTHING FOLLOWS — a head probe, a proof read. One bounded
+    // command that ends on its own, leaving the stream exactly where it stood.
+    qint64 execReadOnce(qint64 offset, char *buffer, qint64 length, QString *error);
     bool authenticate(SshPrompter *prompter, QString *error, SshSession::Failure *failure);
     bool tryAgent() const;
     bool tryDefaultKeys() const;
@@ -845,7 +884,46 @@ qint64 SshSession::Impl::execRead(qint64 offset, char *buffer, qint64 length, QS
             libssh2_channel_free(channel);
             return refuse();
         }
-        adoptReadStream(channel, offset);
+        // THE FIRST LINE IS THE PROCESS ID, and it is taken off before a single byte is
+        // served: everything after it is the file. Read a byte at a time, because a larger
+        // read would take file bytes with it, and bounded, because a far end that prints
+        // something else first is not running the command this was built to understand.
+        // Such a stream is REFUSED rather than read anyway — its bytes would land in the
+        // spool shifted by whatever it printed, and a stream that cannot be ended by name
+        // is the leak this exists to prevent (bugs.md 61).
+        QByteArray pidText;
+        bool sawNewline = false;
+        while (pidText.size() <= 20) {
+            char c = 0;
+            const ssize_t n = libssh2_channel_read(channel, &c, 1);
+            if (n == 1) {
+                if (c == '\n') {
+                    sawNewline = true;
+                    break;
+                }
+                pidText.append(c);
+                continue;
+            }
+            if (n == 0 && !libssh2_channel_eof(channel))
+                continue;
+            if (n < 0)
+                noteError(int(n));
+            break;
+        }
+        bool pidOk = false;
+        const qint64 pid = pidText.toLongLong(&pidOk);
+        if (!sawNewline || !pidOk || pid <= 0) {
+            libssh2_channel_close(channel);
+            libssh2_channel_wait_closed(channel);
+            libssh2_channel_free(channel);
+            if (error) {
+                *error = Tr::tr("Reading %1 from %2 failed: the server's shell did not run "
+                                "the read command as expected.")
+                             .arg(location.path, location.host);
+            }
+            return -1;
+        }
+        adoptReadStream(channel, offset, pid);
     }
 
     qint64 total = 0;
@@ -911,6 +989,32 @@ qint64 SshSession::Impl::execRead(qint64 offset, char *buffer, qint64 length, QS
     // A short read is not an error: it is EOF, which is the ordinary answer while
     // tailing a log that has not grown since the size was taken.
     return total;
+}
+
+qint64 SshSession::Impl::execReadOnce(qint64 offset, char *buffer, qint64 length,
+                                     QString *error)
+{
+    if (length <= 0)
+        return 0;
+    // readCommand(), the bounded pipeline the stream replaced for forward passes: `head`
+    // stops after `length` bytes and the `tail` behind it dies of SIGPIPE INSIDE THE
+    // REMOTE PIPELINE — which needs nothing from the daemon, and that is the point.
+    // runCommand() then drains the channel to its EOF and closes it, so nothing outlives
+    // the call on any server. The stream, if there is one, is not touched: a head probe
+    // between two polls of a growing log leaves the next forward read served out of it.
+    QByteArray out;
+    int exitCode = 0;
+    if (!session || !runCommand(readCommand(location.path, offset, length), &out, &exitCode)) {
+        if (error) {
+            *error = Tr::tr("Reading %1 from %2 failed: the server would not run a "
+                            "command.")
+                         .arg(location.path, location.host);
+        }
+        return -1;
+    }
+    const qint64 got = qMin<qint64>(out.size(), length);
+    memcpy(buffer, out.constData(), size_t(got));
+    return got;
 }
 
 bool SshSession::Impl::verifyHostKey(SshPrompter *prompter, QString *error,
@@ -2215,7 +2319,8 @@ bool SshSession::runScript(
     return d->runScriptStreaming(command, onChunk, exitCode, error);
 }
 
-qint64 SshSession::readAt(qint64 offset, char *buffer, qint64 length, QString *error)
+qint64 SshSession::readAt(qint64 offset, char *buffer, qint64 length, QString *error,
+                          ReadPattern pattern)
 {
     if (length <= 0)
         return 0;
@@ -2228,8 +2333,13 @@ qint64 SshSession::readAt(qint64 offset, char *buffer, qint64 length, QString *e
             *error = execOnlyRefusal();
         return -1;
     }
-    if (d->mode == Mode::Exec)
-        return (d->exec && d->exec->hasFile()) ? d->execRead(offset, buffer, length, error) : 0;
+    if (d->mode == Mode::Exec) {
+        if (!d->exec || !d->exec->hasFile())
+            return 0;
+        return pattern == ReadPattern::Isolated
+                   ? d->execReadOnce(offset, buffer, length, error)
+                   : d->execRead(offset, buffer, length, error);
+    }
     if (!d->file)
         return 0;
 

@@ -136,6 +136,8 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | (c) `SshSessionCache` is 60 s idle, capped at 4, keyed on target plus role, checked out on use | SSH slow (L49) | tst_sshsessioncache |
 | (c) An `ExecOnly` errand may borrow a `LogTransport` session and never the reverse | SSH slow (L49) | tst_sshsessioncache |
 | (d) An exec-mode catch-up is ONE `tail`: `streamReadCommand()` is `readCommand()` with `head -c L` dropped | SSH slow (L49) | tst_sshexec::theStreamingReadIsNotBoundedByAnyLength |
+| Closing a stream's channel does not end its `tail` (Dropbear): a stream announces its PID and is `kill`ed by it | SSH slow (L49) | tst_sshexec::theStreamAnnouncesThePidOfItsOwnTailAndKillEndsIt |
+| An abandoned stream leaves no `tail` behind, counted with the session still open; isolated reads do not stream | SSH slow (L49) | tst_sshlive::anAbandonedStreamLeavesNoTailBehind |
 | (f) Compression is per host, OFF, under Advanced, and an ARGUMENT on `connectTo()` rather than a setter | SSH slow (L49) | tst_sshoptions<br>tst_hostbookmarks<br>tst_remotedialog |
 | `tests/FakeFetcher.h` cannot prove the non-blocking contract; a transport that genuinely takes a second is what pins it | FakeFetcher (L61) | tst_asyncconnect |
 | Both non-blocking budgets are a deliberately loose second (`kNonBlockingMs`) | FakeFetcher (L61) | tst_asyncconnect |

@@ -455,7 +455,7 @@ jobs:
             || { echo "::error::libssh2 was not detected; there is nothing to test here"; exit 1; }
           cmake --build build-ssh --target tst_sshlive
 
-      - name: Run tst_sshlive against three containerised sshd servers
+      - name: Run tst_sshlive against seven containerised sshd servers
         # Ubuntu runners have a docker daemon already; the client half (ssh, ssh-keygen)
         # is what tst_sshlive sets its fixtures up with and is installed above.
         run: packaging/test-ssh/run-ssh-tests.sh --build build-ssh --logs ssh-test-logs

@@ -730,7 +730,13 @@ bool SshFetcher::remoteHeadDiffersFromSpool()
     QByteArray remote;
     remote.resize(want);
     QString readError;
-    if (m_session->readAt(current.baseOffset, remote.data(), want, &readError) != want)
+    // ISOLATED: the next read is the fetch at the committed size, never here, so in exec
+    // mode a stream started for these 4 KB would be given up on straight away — and on
+    // Dropbear that left a `tail -c +1` running on the far end, one per probe, for the life
+    // of the connection (bugs.md 61).
+    if (m_session->readAt(current.baseOffset, remote.data(), want, &readError,
+                          SshSession::ReadPattern::Isolated)
+        != want)
         return false;
 
     QFile spool(spoolPath(current.generation));

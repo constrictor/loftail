@@ -357,10 +357,22 @@ public:
                    const std::function<void(const QByteArray &bytes, bool isStdErr)> &onChunk,
                    int *exitCode, QString *error);
 
+    // Whether a read is one step of a forward pass or a one-off. It decides nothing in
+    // SFTP mode, where a read is a read. In exec mode it decides everything: a pass is
+    // served out of one `tail` that outlives the call, and a one-off read started that way
+    // would leave a stream behind to be given up on at the next offset — which on Dropbear
+    // left the remote `tail` running for the life of the connection (bugs.md 61). So a
+    // read NOTHING FOLLOWS says so, and runs one bounded command that ends on its own.
+    enum class ReadPattern {
+        Sequential, // the next read will very likely be at offset + what this returns
+        Isolated,   // a probe: the head comparison, a proof read
+    };
+
     // Read up to `length` bytes at `offset` of the open file. Returns the number of
     // bytes read, 0 at EOF, or -1 on error (with `error` filled). Forward-only in
     // practice (invariant #9); the seek exists to resume after a reconnect.
-    qint64 readAt(qint64 offset, char *buffer, qint64 length, QString *error);
+    qint64 readAt(qint64 offset, char *buffer, qint64 length, QString *error,
+                  ReadPattern pattern = ReadPattern::Sequential);
 
 private:
     struct Impl;

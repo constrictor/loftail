@@ -136,14 +136,29 @@ QString streamReadCommand(const QString &path, qint64 offset)
     // as anything that fails.
     const qint64 from = qMax<qint64>(0, offset) + 1;
     // No `| head -c`, and see the header for why at length. In one line: the caller reads
-    // as much as it wants out of the channel and closes it when it is done, so the bound
-    // moved from the far end to this end.
+    // as much as it wants out of the channel and ENDS THE PROCESS when it is done, so the
+    // bound moved from the far end to this end.
+    //
+    // `echo $$; exec` is how it can end it (bugs.md 61). `$$` is the PID of the shell the
+    // server started for this channel, and `exec` replaces that shell with the `tail`, so
+    // the number printed first IS the `tail`'s — no second process, no `$!` and no job
+    // control, all of which a minimal shell may lack. The line is taken off by the reader
+    // before a byte of the file is served.
     //
     // ONE arg() call with two arguments, for readCommand()'s reason — chaining rescans
     // the string it has already substituted the path into, so a path containing a literal
     // %1 has that token replaced by whatever the next call passes.
-    return QStringLiteral("tail -c +%1 %2")
+    return QStringLiteral("echo $$; exec tail -c +%1 %2")
         .arg(QString::number(from), shellQuote(path));
+}
+
+QString killCommand(qint64 pid)
+{
+    // A number and nothing else reaches the shell: the PID was parsed as an integer and is
+    // printed back as one, so there is nothing to quote. stderr is dropped because the
+    // only complaint `kill` can make here is that the process has already gone, which is
+    // the outcome wanted.
+    return QStringLiteral("kill %1 2>/dev/null").arg(QString::number(qMax<qint64>(1, pid)));
 }
 
 namespace {

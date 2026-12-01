@@ -179,17 +179,31 @@ bool decodeBase64Payload(const QByteArray &printed, QByteArray *out);
 //
 // WHAT BOUNDS THE READ, then, since the command no longer does. Two things, and neither
 // is on the far end: the caller's own `length` per call, which is what SshSession reads
-// out of the channel and hands back, and the tear-down when the caller stops asking —
-// closing the channel makes the server close the pipe, `tail` takes an EPIPE on its next
-// write and dies. Nothing streams that nobody is reading; what a stream costs while it
-// is idle is one blocked remote process per open log, which is the price of not paying a
-// process per chunk.
+// out of the channel and hands back, and the tear-down when the caller stops asking.
+// Nothing streams that nobody is reading; what a stream costs while it is idle is one
+// blocked remote process per open log, which is the price of not paying a process per
+// chunk.
+//
+// THE TEAR-DOWN IS A `kill`, NOT A CHANNEL CLOSE (bugs.md 61). This comment used to say
+// that closing the channel makes the server close the pipe and `tail` die of EPIPE. That
+// is OpenSSH. Dropbear keeps a session channel open until its process exits, and a `tail`
+// blocked in write() never does, so every stream given up on mid-file was a process left
+// sleeping on the far end for the life of the connection. The command therefore PRINTS
+// ITS PID on the first line — `echo $$; exec tail …`, the `exec` making the shell's PID
+// the `tail`'s — and SshSession ends it with killCommand() before closing the channel.
+// A read nothing follows (a head probe, a proof read) does not stream at all: it runs
+// readCommand(), which `head` ends on the far end with no help from the daemon.
 //
 // `tail` with no `-f`, deliberately: it stops at the file's EOF as it stood when it got
 // there, which is exactly the extent one catch-up pass wants. Following on the far end
 // would be a second thing that decides when there are new bytes, competing with the poll
 // that already does (§6.3) and answering with no size to clamp against.
 QString streamReadCommand(const QString &path, qint64 offset);
+
+// End the process streamReadCommand() announced. Its own function so that what reaches
+// a shell is written down in the one file whose commands tst_sshexec runs through a real
+// `/bin/sh` — a PID is an integer and is printed as one, so nothing here needs quoting.
+QString killCommand(qint64 pid);
 
 // --- The config-file editor's whole-file operations (SPEC.md §4) -------------
 //
