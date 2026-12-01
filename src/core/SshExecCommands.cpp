@@ -184,6 +184,30 @@ QString configExistsCommand(const QString &path)
         .arg(shellQuote(path), QString::fromLatin1(configMarker()));
 }
 
+QString siblingReadCommand(const QString &path, qint64 offset, qint64 length)
+{
+    return QStringLiteral("if test -f %1; then %2; else exit 3; fi")
+        .arg(shellQuote(path), readCommand(path, offset, length, ByteSafety::Raw));
+}
+
+QString listDirCommand(const QString &dir)
+{
+    return QStringLiteral("ls -1A -- %1").arg(shellQuote(dir));
+}
+
+QStringList parseListDirOutput(const QByteArray &out)
+{
+    QStringList names;
+    for (const QByteArray &line : out.split('\n')) {
+        QByteArray name = line;
+        if (name.endsWith('\r'))
+            name.chop(1);
+        if (!name.isEmpty())
+            names.append(QString::fromUtf8(name));
+    }
+    return names;
+}
+
 QString configWriteCommand(const QString &path)
 {
     return QStringLiteral("cat > %1").arg(shellQuote(path));

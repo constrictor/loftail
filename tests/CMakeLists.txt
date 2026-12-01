@@ -274,6 +274,17 @@ if(NOT WIN32)
     target_link_libraries(tst_discoveredfetcher PRIVATE loftail_core Qt6::Test)
     add_test(NAME tst_discoveredfetcher COMMAND tst_discoveredfetcher)
     set_tests_properties(tst_discoveredfetcher PROPERTIES LABELS threading)
+
+    # A log CONTINUED across a rotation by a spooled fetcher: the telnet console fetcher against
+    # a real telnet server and /bin/sh, the file rotated under it by rename, copy-and-truncate,
+    # to a compressed name, and past where it was read to (SPEC.md §3).
+    qt_add_executable(tst_rotationcontinued tst_rotationcontinued.cpp)
+    target_link_libraries(tst_rotationcontinued PRIVATE loftail_core Qt6::Test)
+    if(LOFTAIL_HAVE_ARCHIVE)
+        target_link_libraries(tst_rotationcontinued PRIVATE ${LOFTAIL_ARCHIVE_TARGET})
+    endif()
+    add_test(NAME tst_rotationcontinued COMMAND tst_rotationcontinued)
+    set_tests_properties(tst_rotationcontinued PROPERTIES LABELS threading)
 endif()
 
 qt_add_executable(tst_serialloginmachine tst_serialloginmachine.cpp)
@@ -626,6 +637,18 @@ if(NOT WIN32)
     qt_add_executable(tst_tail tst_tail.cpp)
     target_link_libraries(tst_tail PRIVATE loftail_core Qt6::Test)
     add_test(NAME tst_tail COMMAND tst_tail)
+
+    # A LOCAL log continued across its rotations (ChainedLogSource): renamed, renamed with
+    # the new file late, copied and truncated, copied to a compressed name, and truncated
+    # with nothing to recover from. A binary of its own so that tst_tail stays UNALTERED,
+    # which is the evidence a log with no scheme behaves as it always has. POSIX for
+    # tst_tail's reason; it also reads /proc to see that a rotated-out file is let go.
+    qt_add_executable(tst_localrotation tst_localrotation.cpp)
+    target_link_libraries(tst_localrotation PRIVATE loftail_core Qt6::Test)
+    if(LOFTAIL_HAVE_ARCHIVE)
+        target_link_libraries(tst_localrotation PRIVATE ${LOFTAIL_ARCHIVE_TARGET})
+    endif()
+    add_test(NAME tst_localrotation COMMAND tst_localrotation)
 
     # M13 — a log that is not there: opening a path before it exists, a log deleted
     # while open, and the grace period that keeps a rotation from flashing an empty

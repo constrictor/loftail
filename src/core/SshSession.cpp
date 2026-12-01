@@ -1906,6 +1906,152 @@ bool SshSession::openFile(QString *error, Failure *failure)
 
 // --- Whole-file operations at an arbitrary path (SPEC.md §4) ----------------
 
+bool SshSession::readRangeAt(const QString &path, qint64 offset, qint64 length,
+                             QByteArray *out, bool *existed, QString *error)
+{
+    const auto fail = [error](const QString &text) {
+        if (error)
+            *error = text;
+        return false;
+    };
+    if (out)
+        out->clear();
+    if (existed)
+        *existed = false;
+    if (offset < 0 || length < 0)
+        return fail(Tr::tr("A read outside %1 was asked for.").arg(path));
+
+    if (d->mode == Mode::Exec) {
+        // One command, and BOUNDED: `head -c` ends the far `tail` itself, so nothing is
+        // left asleep on the device when this channel closes (bugs.md 61). Exit status 3
+        // is the command's own "not a regular file", told apart from a read that failed.
+        QByteArray body;
+        int code = 0;
+        if (!d->runCommand(siblingReadCommand(path, offset, length), &body, &code))
+            return fail(Tr::tr("The server would not run the command to read %1.").arg(path));
+        if (code == 3)
+            return true;
+        if (code != 0)
+            return fail(Tr::tr("Cannot read %1 on %2.").arg(path, d->location.host));
+        if (existed)
+            *existed = true;
+        if (out)
+            *out = body.left(qsizetype(length));
+        return true;
+    }
+
+    if (!d->sftp)
+        return fail(Tr::tr("Not connected."));
+
+    const QByteArray raw = path.toUtf8();
+    LIBSSH2_SFTP_HANDLE *handle =
+        libssh2_sftp_open_ex(d->sftp, raw.constData(), static_cast<unsigned int>(raw.size()),
+                             LIBSSH2_FXF_READ, 0, LIBSSH2_SFTP_OPENFILE);
+    if (!handle) {
+        d->noteSessionError();
+        const unsigned long code = libssh2_sftp_last_error(d->sftp);
+        if (code == LIBSSH2_FX_NO_SUCH_FILE || code == LIBSSH2_FX_NO_SUCH_PATH)
+            return true;
+        return fail(Tr::tr("Cannot open %1 on %2 (%3)").arg(path, d->location.host).arg(code));
+    }
+    libssh2_sftp_seek64(handle, static_cast<libssh2_uint64_t>(offset));
+
+    QByteArray body;
+    char buffer[32768];
+    while (body.size() < length) {
+        const qint64 want = qMin<qint64>(qint64(sizeof(buffer)), length - body.size());
+        const ssize_t n = libssh2_sftp_read(handle, buffer, size_t(want));
+        if (n > 0) {
+            body.append(buffer, qsizetype(n));
+            continue;
+        }
+        if (n == 0)
+            break;
+        d->noteError(int(n));
+        libssh2_sftp_close(handle);
+        return fail(Tr::tr("The connection dropped while reading %1.").arg(path));
+    }
+    libssh2_sftp_close(handle);
+    if (existed)
+        *existed = true;
+    if (out)
+        *out = body;
+    return true;
+}
+
+bool SshSession::listDir(const QString &dir, QStringList *names, bool *existed, QString *error)
+{
+    const auto fail = [error](const QString &text) {
+        if (error)
+            *error = text;
+        return false;
+    };
+    if (names)
+        names->clear();
+    if (existed)
+        *existed = false;
+
+    if (d->mode == Mode::Exec) {
+        QByteArray probe;
+        int code = 0;
+        if (!d->runCommand(configExistsCommand(dir), &probe, &code))
+            return fail(Tr::tr("The server would not answer whether %1 is there.").arg(dir));
+        bool there = false;
+        if (!parseConfigExistsOutput(probe, &there))
+            return fail(Tr::tr("Could not tell whether %1 is there on %2.").arg(dir, d->location.host));
+        if (!there)
+            return true;
+        QByteArray body;
+        if (!d->runCommand(listDirCommand(dir), &body, &code))
+            return fail(Tr::tr("The server would not run the command to list %1.").arg(dir));
+        if (code != 0)
+            return fail(Tr::tr("Cannot list %1 on %2.").arg(dir, d->location.host));
+        if (existed)
+            *existed = true;
+        if (names)
+            *names = parseListDirOutput(body);
+        return true;
+    }
+
+    if (!d->sftp)
+        return fail(Tr::tr("Not connected."));
+
+    const QByteArray raw = dir.toUtf8();
+    LIBSSH2_SFTP_HANDLE *handle =
+        libssh2_sftp_open_ex(d->sftp, raw.constData(), static_cast<unsigned int>(raw.size()),
+                             0, 0, LIBSSH2_SFTP_OPENDIR);
+    if (!handle) {
+        d->noteSessionError();
+        const unsigned long code = libssh2_sftp_last_error(d->sftp);
+        if (code == LIBSSH2_FX_NO_SUCH_FILE || code == LIBSSH2_FX_NO_SUCH_PATH)
+            return true;
+        return fail(Tr::tr("Cannot list %1 on %2 (%3)").arg(dir, d->location.host).arg(code));
+    }
+    QStringList found;
+    char entry[1024];
+    LIBSSH2_SFTP_ATTRIBUTES attrs;
+    forever {
+        const int n = libssh2_sftp_readdir(handle, entry, sizeof(entry), &attrs);
+        if (n > 0) {
+            const QString name = QString::fromUtf8(entry, n);
+            if (name != QLatin1String(".") && name != QLatin1String(".."))
+                found.append(name);
+            continue;
+        }
+        if (n == 0)
+            break;
+        d->noteError(n);
+        libssh2_sftp_closedir(handle);
+        return fail(Tr::tr("The connection dropped while listing %1.").arg(dir));
+    }
+    libssh2_sftp_closedir(handle);
+    if (existed)
+        *existed = true;
+    if (names)
+        *names = found;
+    return true;
+}
+
 bool SshSession::readFileAt(const QString &path, QByteArray *out, bool *existed, QString *error)
 {
     const auto fail = [error](const QString &text) {

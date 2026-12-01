@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "LogSegment.h"
+
 #include <QElapsedTimer>
 #include <QObject>
 #include <QString>
@@ -185,6 +187,15 @@ signals:
     // exactly one place (IndexBatch), where the type genuinely crosses a thread.
     void reloaded(ReloadCause cause);
 
+    // The log was ROTATED AND CONTINUED rather than re-read (SPEC.md §3): the source joined a
+    // new file onto the old one at `mark`, and the records from both stay. Fired once per
+    // mark, when the tick that ingests it sees the source's segment count grow.
+    //
+    // NOT A THIRD ReloadCause and never paired with rescanned(): nothing was replaced, the
+    // visible set only grew, and every receiver of those two signals reads them as "the
+    // records you held are gone" — which is exactly what did not happen here.
+    void rotationContinued(loftail::SegmentMark mark);
+
     // What this source is doing, for the status bar, or empty when there is nothing to
     // report (sourceStatusText). Emitted only when the text CHANGES, so the 750 ms tick
     // costs a string compare rather than a repaint.
@@ -300,6 +311,9 @@ private:
     int m_basePollMs = 750;  // what setPollInterval() asked for; LiveWatcher's default
     int m_waitPollMs = 0;    // 0 == not in the quick cadence
     qint64       m_lastSize = 0;
+    // How many continued-rotation marks the source had at the last tick, so a new one is
+    // announced once (rotationContinued).
+    qsizetype    m_lastSegments = 0;
     bool         m_started = false;
     // How long the origin has been gone, against the grace period above. Real elapsed
     // time rather than a count of checks, because checks are not evenly spaced: the

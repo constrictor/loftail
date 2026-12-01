@@ -122,6 +122,12 @@ private slots:
     void aHostileConfigPathCannotRunAnything();
     void theProbeReportsWhichToolsExist();
 
+    // Continuous rotation: reading the file a log was rotated to, and listing the folder it
+    // may have been moved into. Both reach a shell with a path somebody else chose.
+    void aSiblingReadTellsAMissingFileFromAnEmptyOne();
+    void aDirectoryListingNamesEveryEntryAndNothingElse();
+    void aHostileRotatedNameCannotRunAnything();
+
     // M23 — the restart script. The one command loftail builds whose payload is CODE
     // rather than data, so the whole of what these pin is the asymmetry: the values are
     // quoted and the script is not.
@@ -881,6 +887,63 @@ void TestSshExec::aHostileConfigPathCannotRunAnything()
     QVERIFY(exists);
 }
 
+
+void TestSshExec::aSiblingReadTellsAMissingFileFromAnEmptyOne()
+{
+    if (!haveShell())
+        QSKIP("no /bin/sh");
+    const QString full = write(QStringLiteral("app.log.1"), QByteArray("0123456789"));
+    const QString empty = write(QStringLiteral("empty.log.1"), QByteArray());
+
+    int code = -1;
+    QCOMPARE(runSh(siblingReadCommand(full, 3, 4), &code), QByteArray("3456"));
+    QCOMPARE(code, 0);
+    // Past its end: fewer bytes, still a success — the remainder of a rotated file is
+    // whatever it holds, and the caller reads its length off what came back.
+    QCOMPARE(runSh(siblingReadCommand(full, 8, 100), &code), QByteArray("89"));
+    QCOMPARE(code, 0);
+    // EMPTY and MISSING print the same nothing, and only the exit status tells them apart:
+    // a missing candidate sends the caller on to the next one, an empty one is an answer.
+    QCOMPARE(runSh(siblingReadCommand(empty, 0, 10), &code), QByteArray());
+    QCOMPARE(code, 0);
+    QCOMPARE(runSh(siblingReadCommand(m_dir.filePath(QStringLiteral("nope.1")), 0, 10), &code),
+             QByteArray());
+    QCOMPARE(code, 3);
+}
+
+void TestSshExec::aDirectoryListingNamesEveryEntryAndNothingElse()
+{
+    if (!haveShell())
+        QSKIP("no /bin/sh");
+    const QString dir = m_dir.filePath(QStringLiteral("rotated"));
+    QVERIFY(QDir().mkpath(dir));
+    for (const QString &name : {QStringLiteral("app.log"), QStringLiteral("app.log.2026-07-21"),
+                                QStringLiteral(".hidden"), QStringLiteral("with space.gz")}) {
+        QFile f(dir + u'/' + name);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+    }
+    int code = -1;
+    QStringList names = parseListDirOutput(runSh(listDirCommand(dir), &code));
+    QCOMPARE(code, 0);
+    names.sort();
+    QCOMPARE(names, QStringList({QStringLiteral(".hidden"), QStringLiteral("app.log"),
+                                 QStringLiteral("app.log.2026-07-21"),
+                                 QStringLiteral("with space.gz")}));
+    // A CR from a console line discipline is not part of a name.
+    QCOMPARE(parseListDirOutput("a.log\r\nb.log\r\n"),
+             QStringList({QStringLiteral("a.log"), QStringLiteral("b.log")}));
+}
+
+void TestSshExec::aHostileRotatedNameCannotRunAnything()
+{
+    if (!haveShell())
+        QSKIP("no /bin/sh");
+    const QString canary = m_dir.filePath(QStringLiteral("rotation-canary"));
+    const QString hostile = m_dir.filePath(QStringLiteral("x'; touch %1; echo '").arg(canary));
+    runSh(siblingReadCommand(hostile, 0, 10));
+    runSh(listDirCommand(hostile));
+    QVERIFY(!QFileInfo::exists(canary));
+}
 
 void TestSshExec::aRestartScriptRunsAsAWholeWithItsVariablesExported()
 {

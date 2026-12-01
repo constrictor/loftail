@@ -66,6 +66,10 @@ add_library(loftail_core STATIC
     RotationRecovery.cpp
     RotationRecovery.h
     RotationExpand.cpp
+    RotationContinuation.h
+    ChainedLogSource.h
+    ChainedLogSource.cpp
+    RotationContinuation.cpp
     RotationFetchOptions.cpp
     RotationFetchOptions.h
     # M11 — remote sources. RemoteLocation is the ssh:// URL value type and the

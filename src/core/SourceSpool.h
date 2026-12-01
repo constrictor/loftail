@@ -88,6 +88,12 @@ public:
     // Ask the fetcher to poll now (Reconnect, or a test stepping deterministically).
     void poke();
 
+    // File ▸ Reload on a log whose rotations are continued: drop what has accumulated
+    // across rotations and re-read the file as it is now, into a fresh generation. A
+    // no-op for a fetcher that never continues a rotation, where a reload re-indexes the
+    // generation it already has, exactly as it always did.
+    void startFresh();
+
     // Stop filling this spool, for good. Used when the user cancels the initial scan:
     // no LiveController is created for a cancelled open, so without this the fetcher
     // would go on expanding into a spool nobody will ever read. The bytes already

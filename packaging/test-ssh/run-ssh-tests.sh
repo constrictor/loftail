@@ -474,6 +474,7 @@ require_ran "$last_log" \
     connectsAndReadsTheRemoteFile \
     followsAppendsFromTheRealServer \
     detectsRealRotation \
+    aRotationIsContinuedWithWhatTheOldFileHadUnread \
     reportsAnUnreachableHostClearly \
     aFirstConnectAsksAboutTheHostKeyAndRemembersIt \
     aRejectedHostKeySendsNoCredential \
@@ -509,6 +510,7 @@ exec_cases=(
     connectsAndReadsTheRemoteFile
     followsAppendsFromTheRealServer
     detectsRealRotation
+    aRotationIsContinuedWithWhatTheOldFileHadUnread
     theExecFallbackWritesTheSameBytes
     aRestartScriptRunsOnTheFarEndAndKeepsItsStderr
     aRestartScriptRunsOnAnExecOnlyConnect
@@ -524,6 +526,7 @@ busybox_cases=(
     connectsAndReadsTheRemoteFile
     followsAppendsFromTheRealServer
     detectsRealRotation
+    aRotationIsContinuedWithWhatTheOldFileHadUnread
     theExecFallbackSizesWithoutStat
 )
 run_case busybox "$busybox_url" "" "${busybox_cases[@]}"
@@ -539,6 +542,7 @@ dropbear_cases=(
     connectsAndReadsTheRemoteFile
     followsAppendsFromTheRealServer
     detectsRealRotation
+    aRotationIsContinuedWithWhatTheOldFileHadUnread
     theExecFallbackWritesTheSameBytes
     theExecStreamServesAForwardWalkFromOneChannel
     anAbandonedStreamLeavesNoTailBehind

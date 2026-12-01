@@ -17,6 +17,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "RotationFetchOptions.h"
 
+#include "RemoteLocation.h"
+
 #include <QHash>
 
 #include <mutex>
@@ -36,21 +38,30 @@ QHash<QString, QString> &templates()
     return store;
 }
 
+// ONE SPELLING PER LOG. The window primes the address as it was opened, a fetcher asks with
+// its parsed location's toString() — which spells the default port, `ssh://h/x` coming back
+// as `ssh://h:22/x` — and a Document with its own normalized path, so all three go through
+// the one normalizer, or a scheme set for a log is never found.
+QString keyFor(const QString &address)
+{
+    return normalizeLogPath(address);
+}
+
 } // namespace
 
 void setRotationTemplate(const QString &address, const QString &templ)
 {
     const std::scoped_lock lock(templatesMutex());
     if (templ.trimmed().isEmpty())
-        templates().remove(address);
+        templates().remove(keyFor(address));
     else
-        templates().insert(address, templ.trimmed());
+        templates().insert(keyFor(address), templ.trimmed());
 }
 
 QString rotationTemplate(const QString &address)
 {
     const std::scoped_lock lock(templatesMutex());
-    return templates().value(address);
+    return templates().value(keyFor(address));
 }
 
 void clearRotationTemplates()

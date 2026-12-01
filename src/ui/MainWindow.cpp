@@ -68,6 +68,7 @@
 #include "RemoteBrowserDialog.h"
 #include "RemoteParametersDialog.h"
 #include "OpenSerialDialog.h"
+#include "RotationContinuation.h"
 #include "RotationFetchOptions.h"
 #include "SerialDevices.h"
 #include "SerialEnumerator.h"
@@ -3426,6 +3427,9 @@ DocumentContext *MainWindow::prepareContext(const SessionDocument &d, QString *e
     // session: one home for a log's settings means a Preferences edit reaches a restored
     // tab, which it could not while the session held its own copy.
     const FormatSettings format = resolvedProfile(d.path).format;
+    // Before the source exists: a restored tab's fetcher and a restored local Document both
+    // read the rotation scheme as they open, exactly as one opened by hand does.
+    primeRotation(d.path);
 
     auto doc = std::make_unique<Document>();
     ManualFormatProvider provider(format.pattern);
@@ -3722,10 +3726,10 @@ void MainWindow::primeRotation(const QString &path)
     // of continuous mode: a rotating container is the transport's to rescan.
     if (ArchiveLocation::split(path))
         return;
-    if (RemoteLocation::isRemote(path)) {
-        setRotationTemplate(path, templ);
-        return;
-    }
+    // Local and remote alike: a fetcher reads the store on every poll, and a local
+    // Document reads it each time it opens its source (Document::openSource()), so a
+    // scheme set while a local log is open applies from its next reopen.
+    setRotationTemplate(path, templ);
 }
 
 void MainWindow::reprimeRotations()
@@ -4468,6 +4472,19 @@ void MainWindow::startWatching(DocumentContext *ctx)
                         return;
                     announceReload(cause, ctx->doc->path());
                 });
+        // A rotation CONTINUED rather than re-read: every view repaints for its divider, and
+        // the active tab says so once — below the same guard as the reload notice, and for
+        // its reason.
+        connect(ctx->live, &LiveController::rotationContinued, this,
+                [this, ctx](const SegmentMark &mark) {
+                    if (!ctx)
+                        return;
+                    for (DocumentView *v : std::as_const(ctx->views))
+                        v->logView()->viewport()->update();
+                    if (ctx != activeContext())
+                        return;
+                    announceRotationContinued(mark, ctx->doc->path());
+                });
         ctx->live->start();
     }
 }
@@ -4500,8 +4517,26 @@ void MainWindow::reloadActiveDocument()
         return;
     }
 
+    // A SPOOLED LOG CONTINUED ACROSS ROTATIONS STARTS FRESH (SPEC.md §3): re-reading the spool
+    // would hand back every rotation it has accumulated, which is the one thing a reload of
+    // such a log is for getting rid of. The fetcher opens a new generation from the file as it
+    // is now, and the ordinary replaced-source path re-reads it — so nothing here rebuilds.
+    if (auto *spooled = dynamic_cast<SpooledLogSource *>(ctx->doc->source())) {
+        if (continuousRotationFor(ctx->doc->path()) && spooled->spool()) {
+            diagLog("app", QStringLiteral("reload requested: %1 — starting fresh, rotations "
+                                          "dropped")
+                               .arg(ctx->doc->path()));
+            spooled->spool()->startFresh();
+            return;
+        }
+    }
+
     diagLog("app", QStringLiteral("reload requested: %1 (records=%2)")
                        .arg(ctx->doc->path()).arg(ctx->doc->index().records.size()));
+    // A LOCAL log continued across rotations starts fresh the same way: the history of what
+    // rotated out is the Document's, and the rebuild below re-reads through it unless it is
+    // dropped first.
+    ctx->doc->resetRotationHistory();
     rebuildDocument(ctx, KeepFormat::Yes);
 }
 
@@ -6315,6 +6350,20 @@ void MainWindow::announceReload(ReloadCause cause, const QString &path)
     // going. Re-showing the same sentence says nothing new, so the FIRST timer is left to
     // run and the record count comes back five seconds after the first notice rather than
     // five seconds after the last.
+    if (statusBar()->currentMessage() == text)
+        return;
+    statusBar()->showMessage(text, kReloadNoticeMs);
+}
+
+void MainWindow::announceRotationContinued(const SegmentMark &mark, const QString &path)
+{
+    // announceReload()'s channel and its same-sentence rule. Worded apart from it on purpose:
+    // "reloaded" says the records went and came back, which is exactly what did not happen.
+    const QString name = logSourceDisplayName(path);
+    const QString text = mark.kind == SegmentMark::Kind::Gap
+                             ? tr("%1 was rotated — continued below, some lines may be missing")
+                                   .arg(name)
+                             : tr("%1 was rotated — continued below").arg(name);
     if (statusBar()->currentMessage() == text)
         return;
     statusBar()->showMessage(text, kReloadNoticeMs);

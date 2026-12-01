@@ -24,6 +24,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 #include <memory>
@@ -330,6 +331,24 @@ public:
     // halfway leaves a short file, which SPEC.md §4 states rather than leaving to be
     // discovered, and which the size check afterwards is there to catch.
     bool writeFileAt(const QString &path, const QByteArray &bytes, QString *error);
+
+    // --- Reading the file a log was rotated to (SPEC.md §3) ---------------------
+    //
+    // A log under a rotation scheme has an older self at another path — `app.log.1`, or a
+    // dated name — and the bytes the fetcher had not read yet when the rename happened are
+    // there. These two read such a path ONCE, beside the open log; like readFileAt() they
+    // touch neither `location`, the open handle nor the size ladder.
+
+    // Bytes [offset, offset + length) of `path`, fewer at its end. A file that is not
+    // there is a success with `existed` false, so the caller can go on to the next
+    // candidate; an empty answer from a file that IS there is a verified empty range.
+    bool readRangeAt(const QString &path, qint64 offset, qint64 length, QByteArray *out,
+                     bool *existed, QString *error);
+
+    // The names in `dir`, `.` and `..` excluded. A folder that is not there is a success
+    // with `existed` false — a template naming an `olddir` nobody has made yet finds
+    // nothing, which is not a broken link.
+    bool listDir(const QString &dir, QStringList *names, bool *existed, QString *error);
 
     // --- Running the user's restart script (SPEC.md §4) -----------------------
 

@@ -22,11 +22,13 @@
 #include "PathTrouble.h"
 #include "PromptRelay.h"
 #include "RetryCountdown.h"
+#include "RotationContinuation.h"
 #include "SshPrompter.h"
 #include "SshRetryPolicy.h"
 #include "SshSession.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QFile>
@@ -167,6 +169,17 @@ public:
         m_wake.notify_all();
     }
 
+    // File ▸ Reload on a log continued across rotations STARTS FRESH: a new generation from
+    // the file as it is now, every older rotation dropped (SPEC.md §3). Taken by the worker
+    // at its next poll, or by the next connect if the link is down.
+    void requestFreshGeneration() override
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_freshRequested = true;
+        m_poked = true;
+        m_wake.notify_all();
+    }
+
 private:
     class Worker : public QThread
     {
@@ -188,6 +201,12 @@ private:
     bool beginGeneration(qint64 remoteSize);
     bool remoteHeadDiffersFromSpool();
     bool stallProbeDue();
+    bool restartGeneration();
+    bool takeFreshRequest();
+    bool overlapMatches(const FetchStatus &held, qint64 consumed, SshSession::ReadPattern pattern);
+    enum class PendingStep { Waiting, Joined, Failed };
+    PendingStep advancePendingRotation();
+    void beginPendingRotation(bool viaHandle);
     void setError(const QString &message);
     void setWaiting(const QString &message);
     void setState(FetchStatus::State state);
@@ -274,7 +293,74 @@ private:
     // bursty log alternates growing and stalling, and resetting on growth would fire the
     // compare on every other poll, which is the whole thing this exists to prevent.
     QElapsedTimer m_stallProbe;
+
+    // Under m_mutex: File ▸ Reload asked for a fresh generation (requestFreshGeneration()).
+    bool m_freshRequested = false;
+
+    // Fetcher-thread only: a rotation being CONTINUED rather than started over (SPEC.md §3,
+    // ARCHITECTURE.md §6.3). The old file is read until it has been quiet for
+    // kRotationQuiesceMs — through the handle while one still tracks it, else once, through
+    // the name the rotation scheme says it was given — and only then is the new file joined
+    // on, with a mark at the join.
+    struct PendingRotation
+    {
+        bool active = false;
+        bool viaHandle = false;  // the SFTP handle still reads the renamed old file
+        bool skipQuiet = false;  // a reconnect: the outage was the wait
+        bool recovered = false;  // the old file is done with; only the join is left
+        bool clean = true;       // nothing between the two files is missing
+        QElapsedTimer quiet;     // since the old file last grew
+    };
+    PendingRotation m_pending;
 };
+
+namespace {
+
+// The far file's offset of the next byte to fetch. With no rotation continued,
+// segmentSpoolStart is 0 and this is the `baseOffset + committedSize` it always was.
+qint64 consumedOf(const FetchStatus &s)
+{
+    return s.baseOffset + s.committedSize - s.segmentSpoolStart;
+}
+
+// The far end's files, as RotationRecovery asks for them — on the session the fetcher
+// already holds, so finding a rotated file costs no connect.
+class SshFarFileOps : public FarFileOps
+{
+public:
+    explicit SshFarFileOps(SshSession &session) : m_session(session) {}
+
+    std::optional<QStringList> listDir(const QString &dir) override
+    {
+        QStringList names;
+        bool existed = false;
+        if (!m_session.listDir(dir, &names, &existed, nullptr) || !existed)
+            return std::nullopt;
+        return names;
+    }
+
+    std::optional<QByteArray> readRange(const QString &path, qint64 offset, qint64 length) override
+    {
+        QByteArray out;
+        bool existed = false;
+        if (!m_session.readRangeAt(path, offset, length, &out, &existed, nullptr) || !existed)
+            return std::nullopt;
+        return out;
+    }
+
+    std::optional<QByteArray> readWhole(const QString &path, qint64 cap) override
+    {
+        auto out = readRange(path, 0, cap + 1);
+        if (out && out->size() > cap)
+            return std::nullopt;
+        return out;
+    }
+
+private:
+    SshSession &m_session;
+};
+
+} // namespace
 
 // Connect, open the remote file, and prime enough of it for a format sample. On success
 // the session is live and the state is Live. Shared by start(), which runs on the thread
@@ -402,6 +488,54 @@ bool SshFetcher::establish(bool mayPrompt, bool patient, QString *error,
     }
     m_lastMtime = attrs.mtime;
     m_lastSize = attrs.size;
+
+    // A RECONNECT TO A LOG CONTINUED ACROSS ROTATIONS KEEPS ITS HISTORY (SPEC.md §3). With a
+    // rotation scheme set, everything the spool holds is a record of what the log said, and
+    // starting a new generation would throw it away for no better reason than the link
+    // having dropped. So: the same file, still holding what was read → carry on from where
+    // the spool ends; anything else → the log rotated while loftail could not see it, which
+    // is continued exactly as a rotation seen live is, with no quiet wait (the outage was
+    // the wait). Reload's fresh start is the one way past this.
+    {
+        const FetchStatus held = status();
+        const bool fresh = takeFreshRequest();
+        if (!fresh && held.generation > 0 && held.committedSize > 0
+            && continuousRotationFor(m_location.toString())) {
+            const qint64 consumed = consumedOf(held);
+            if (!m_pending.active && attrs.size >= consumed
+                && overlapMatches(held, consumed, SshSession::ReadPattern::Isolated)) {
+                if (attrs.size > consumed && !fetchForward(consumed, attrs.size)) {
+                    if (error)
+                        *error = status().error;
+                    *failure = SshSession::Failure::Unreachable;
+                    resetSession();
+                    return false;
+                }
+                setState(FetchStatus::State::Live);
+                diagLog("ssh", QStringLiteral("reconnected: %1 — resumed at %2 in the same "
+                                              "generation")
+                                   .arg(m_location.toString())
+                                   .arg(consumed));
+                *failure = SshSession::Failure::None;
+                return true;
+            }
+            if (!m_pending.active)
+                beginPendingRotation(false);
+            m_pending.viaHandle = false;
+            m_pending.skipQuiet = true;
+            if (advancePendingRotation() != PendingStep::Joined) {
+                if (error)
+                    *error = status().error;
+                *failure = SshSession::Failure::Unreachable;
+                resetSession();
+                return false;
+            }
+            *failure = SshSession::Failure::None;
+            return true;
+        }
+        if (fresh)
+            m_pending = {};
+    }
 
     setState(FetchStatus::State::Priming);
     if (!beginGeneration(attrs.size)) {
@@ -624,6 +758,10 @@ bool SshFetcher::beginGeneration(qint64 remoteSize)
     lock.lock();
     m_status.baseOffset = base;
     m_status.committedSize = 0;
+    // A new generation is a new spool file, so nothing continued into the old one carries
+    // over: its marks name offsets in a file the reader is about to stop reading.
+    m_status.segmentSpoolStart = 0;
+    m_status.segments.clear();
     m_heldCommit = 0; // a new generation starts the hold's tally over too
     m_status.totalSize = remoteSize;
     m_status.generation = next; // published LAST, once its file exists and is empty
@@ -691,8 +829,8 @@ bool SshFetcher::fetchForward(qint64 fromRemoteOffset, qint64 toRemoteOffset)
         std::unique_lock<std::mutex> lock(m_mutex);
         if (m_status.generation != generation)
             break;
-        m_heldCommit = offset - m_status.baseOffset;
-        m_status.totalSize = qMax(m_status.totalSize, offset);
+        m_heldCommit = m_status.segmentSpoolStart + (offset - m_status.baseOffset);
+        m_status.totalSize = qMax(m_status.totalSize, m_status.segmentSpoolStart + offset);
         // Withheld during the prime, and only during it, so that the first size anyone
         // sees covers the whole format sample rather than one short read of it. See
         // establish(); publishHeldCommits() ends the hold.
@@ -723,7 +861,10 @@ bool SshFetcher::stallProbeDue()
 bool SshFetcher::remoteHeadDiffersFromSpool()
 {
     const FetchStatus current = status();
-    const qint64 want = qMin(kHeadProbeBytes, current.committedSize);
+    // Against the CURRENT FILE's part of the spool, which begins at segmentSpoolStart: once
+    // a rotation has been continued, the spool's own head is an older file's, and comparing
+    // against it would report a rotation on every paced compare for the life of the tab.
+    const qint64 want = qMin(kHeadProbeBytes, current.committedSize - current.segmentSpoolStart);
     if (want <= 0)
         return false;
 
@@ -739,12 +880,210 @@ bool SshFetcher::remoteHeadDiffersFromSpool()
         != want)
         return false;
 
-    QFile spool(spoolPath(current.generation));
-    if (!spool.open(QIODevice::ReadOnly))
-        return false;
-    const QByteArray local = spool.read(want);
-    spool.close();
+    const QByteArray local = spoolRange(spoolPath(current.generation), current.segmentSpoolStart,
+                                        current.segmentSpoolStart + want);
     return local != remote;
+}
+
+// Start the log over in a new generation from the file now at its path — today's answer
+// to a rotation, and still the whole answer for a log with no rotation scheme, which is
+// why this is the old branch of pollOnce() moved here unchanged.
+bool SshFetcher::restartGeneration()
+{
+    m_session->closeFile();
+    QString openError;
+    SshSession::Failure openFailure = SshSession::Failure::None;
+    if (!m_session->openFile(&openError, &openFailure)) {
+        // Mid-rotation the new file may not exist for a moment, and after a removal
+        // it never will: both are a wait, and the next poll sorts out which. So is a
+        // link that died while reopening, which an exec session can now report from
+        // here — everything Failure calls retryable-unattended waits rather than
+        // erroring, because an error is a claim that waiting will not help.
+        if (openFailure == SshSession::Failure::NoSuchFile
+            || openFailure == SshSession::Failure::Unreachable)
+            setWaiting(openError);
+        else
+            setError(openError);
+        return false;
+    }
+    const SshSession::Attrs fresh = m_session->statPath();
+    // The assignment above recorded the size of the file we have just rotated AWAY
+    // from. Under the stalled-size rule that would read as a stall on the next poll
+    // and spend a head compare answering a question nobody asked.
+    if (fresh.valid)
+        m_lastSize = fresh.size;
+    // BOTH CALLS ARE GUARDED, and the order of the first two lines is the reason
+    // the guard has to be here rather than after them: setState() clears
+    // m_status.error for every state that is not Error or Waiting, so a Priming
+    // published after a failed beginGeneration() erases the message it just set —
+    // after which fetchForward() appends the new remote file's bytes onto the old
+    // generation's spool, which the reader is still indexing by offset.
+    if (!beginGeneration(fresh.valid ? fresh.size : 0))
+        return false;
+    setState(FetchStatus::State::Priming);
+    const FetchStatus started = status();
+    if (fresh.valid && fresh.size > started.baseOffset) {
+        // Live ONLY IF THE RE-FETCH WORKED, exactly as the append branch below has
+        // always done it. Publishing it regardless clears an error the fetch has
+        // just set — a spool write that failed, or readAt() reporting the link gone
+        // — and leaves a healthy status carrying no message: sourceStatusText() is
+        // empty for Live, so nothing reaches the status bar or the placeholder,
+        // notReadyYet() reads it as an ordinary empty remote log, and tailLoop()
+        // takes the fast poll instead of the 5 s error pacing (bugs.md 40).
+        if (!fetchForward(started.baseOffset, fresh.size))
+            return false;
+    }
+    setState(FetchStatus::State::Live);
+    return true;
+}
+
+bool SshFetcher::takeFreshRequest()
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    const bool fresh = m_freshRequested;
+    m_freshRequested = false;
+    return fresh;
+}
+
+// Whether the far file still holds, just before `consumed`, the bytes the spool ends with.
+// A failed READ is not evidence of a rotation — the fetch that follows reports the link —
+// so only a read that came back and disagreed answers false.
+bool SshFetcher::overlapMatches(const FetchStatus &held, qint64 consumed,
+                                SshSession::ReadPattern pattern)
+{
+    const qint64 k = qMin(kRotationOverlapBytes, held.committedSize - held.segmentSpoolStart);
+    if (k <= 0 || consumed < k)
+        return true;
+    QByteArray remote(qsizetype(k), '\0');
+    qint64 got = 0;
+    while (got < k) {
+        QString readError;
+        const qint64 n = m_session->readAt(consumed - k + got, remote.data() + got, k - got,
+                                           &readError, pattern);
+        if (n < 0)
+            return true;
+        if (n == 0)
+            break;
+        got += n;
+    }
+    if (got < k)
+        return false; // the file no longer reaches where it was read to
+    return remote == spoolRange(spoolPath(held.generation), held.committedSize - k,
+                                held.committedSize);
+}
+
+void SshFetcher::beginPendingRotation(bool viaHandle)
+{
+    m_pending = {};
+    m_pending.active = true;
+    m_pending.viaHandle = viaHandle;
+    m_pending.quiet.start();
+    diagLog("ssh", QStringLiteral("rotation of %1 will be continued — old file read %2")
+                       .arg(m_location.toString(),
+                            QString::fromLatin1(viaHandle ? "through the open handle"
+                                                          : "by its rotated name")));
+}
+
+SshFetcher::PendingStep SshFetcher::advancePendingRotation()
+{
+    const auto scheme = continuousRotationFor(m_location.toString());
+    const auto lostLink = [this]() {
+        resetSession();
+        setWaiting(Tr::tr("Lost the connection to %1 — reconnecting…").arg(m_location.host));
+        return PendingStep::Failed;
+    };
+
+    if (!m_pending.recovered) {
+        FetchStatus held = status();
+        const qint64 consumed = consumedOf(held);
+        if (m_pending.viaHandle) {
+            // DRAINED THROUGH THE HANDLE, which still names the renamed file: whatever the
+            // writer adds before it reopens is read where it was written, with no name to
+            // guess and nothing to verify.
+            const SshSession::Attrs byHandle = m_session->statHandle();
+            if (byHandle.valid && byHandle.size > consumed) {
+                if (!fetchForward(consumed, byHandle.size))
+                    return m_session->isConnected() ? PendingStep::Failed : lostLink();
+                m_pending.quiet.start();
+                return PendingStep::Waiting;
+            }
+            if (byHandle.valid && !m_pending.skipQuiet
+                && m_pending.quiet.elapsed() < kRotationQuiesceMs)
+                return PendingStep::Waiting;
+            if (byHandle.valid) {
+                m_pending.recovered = true;
+                m_pending.clean = true;
+            } else {
+                m_pending.viaHandle = false; // the handle went: find the old file by name
+            }
+        }
+        if (!m_pending.recovered) {
+            if (!m_pending.skipQuiet && m_pending.quiet.elapsed() < kRotationQuiesceMs)
+                return PendingStep::Waiting;
+            held = status();
+            RecoveryRequest request;
+            request.logPath = m_location.path;
+            request.consumed = consumedOf(held);
+            request.witness = segmentWitness(spoolPath(held.generation), held.segmentSpoolStart,
+                                             held.committedSize);
+            SshFarFileOps ops(*m_session);
+            RecoveryResult result;
+            if (scheme)
+                result = recoverRotatedTail(*scheme, request, ops);
+            if (!m_session->isConnected())
+                return lostLink();
+            diagLog("ssh", describeJoin(m_location.toString(), result));
+            if (!result.remainder.isEmpty()) {
+                if (!appendToSpool(spoolPath(held.generation), result.remainder)) {
+                    setError(Tr::tr("Cannot write to the local cache file %1.")
+                                 .arg(spoolPath(held.generation)));
+                    return PendingStep::Failed;
+                }
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_status.committedSize += result.remainder.size();
+                m_heldCommit = m_status.committedSize;
+            }
+            m_pending.recovered = true;
+            m_pending.clean = result.isClean();
+        }
+    }
+
+    // JOIN THE NEW FILE. The mark is published only once it has opened, and before the
+    // first byte of it is committed — a reader that sees the new file's bytes is thereby
+    // guaranteed to see where they begin.
+    m_session->closeFile();
+    QString openError;
+    SshSession::Failure openFailure = SshSession::Failure::None;
+    if (!m_session->openFile(&openError, &openFailure)) {
+        if (!m_session->isConnected())
+            return lostLink();
+        if (openFailure == SshSession::Failure::NoSuchFile
+            || openFailure == SshSession::Failure::Unreachable)
+            setWaiting(openError);
+        else
+            setError(openError);
+        return PendingStep::Failed;
+    }
+    const SshSession::Attrs fresh = m_session->statPath();
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        SegmentMark mark;
+        mark.start = m_status.committedSize;
+        mark.whenMs = QDateTime::currentMSecsSinceEpoch();
+        mark.kind = m_pending.clean ? SegmentMark::Kind::Continued : SegmentMark::Kind::Gap;
+        m_status.segments.append(mark);
+        m_status.segmentSpoolStart = m_status.committedSize;
+        m_status.baseOffset = 0;
+        m_heldCommit = m_status.committedSize;
+    }
+    m_pending = {};
+    m_lastMtime = fresh.valid ? fresh.mtime : kUnknownMtime;
+    m_lastSize = fresh.valid ? fresh.size : 0;
+    m_stallProbe.invalidate();
+    if (fresh.valid && fresh.size > 0 && !fetchForward(0, fresh.size))
+        return PendingStep::Failed;
+    setState(FetchStatus::State::Live);
+    return PendingStep::Joined;
 }
 
 void SshFetcher::pollOnce()
@@ -768,6 +1107,21 @@ void SshFetcher::pollOnce()
         m_poked = true;
         return;
     }
+    if (takeFreshRequest()) {
+        m_pending = {};
+        // A fresh start that could not open the file is asked again next poll, rather than
+        // left to whatever the stat makes of a log whose spool still holds the old run.
+        if (!restartGeneration()) {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_freshRequested = true;
+        }
+        return;
+    }
+    if (m_pending.active) {
+        advancePendingRotation();
+        return;
+    }
+
     const SshSession::Attrs byName = m_session->statPath();
     if (!byName.valid) {
         if (!m_session->isConnected()) {
@@ -809,7 +1163,7 @@ void SshFetcher::pollOnce()
     }
 
     const FetchStatus current = status();
-    const qint64 consumed = current.baseOffset + current.committedSize;
+    const qint64 consumed = consumedOf(current);
 
     // What this poll's stat justifies, as a pure decision (SshExecCommands.h). It lives
     // there, ungated, because it is the only judgement this transport makes on its own and
@@ -864,54 +1218,31 @@ void SshFetcher::pollOnce()
     m_lastSize = byName.size;
 
     if (rotated) {
-        m_session->closeFile();
-        QString openError;
-        SshSession::Failure openFailure = SshSession::Failure::None;
-        if (!m_session->openFile(&openError, &openFailure)) {
-            // Mid-rotation the new file may not exist for a moment, and after a removal
-            // it never will: both are a wait, and the next poll sorts out which. So is a
-            // link that died while reopening, which an exec session can now report from
-            // here — everything Failure calls retryable-unattended waits rather than
-            // erroring, because an error is a claim that waiting will not help.
-            if (openFailure == SshSession::Failure::NoSuchFile
-                || openFailure == SshSession::Failure::Unreachable)
-                setWaiting(openError);
-            else
-                setError(openError);
+        // CONTINUED rather than started over where the log has a rotation scheme and the
+        // spool holds something of the old file to continue from (SPEC.md §3).
+        if (current.committedSize > 0 && continuousRotationFor(m_location.toString())) {
+            beginPendingRotation(seen.handleValid && seen.handleSize != seen.size
+                                 && seen.handleSize >= consumed);
+            advancePendingRotation();
             return;
         }
-        const SshSession::Attrs fresh = m_session->statPath();
-        // The assignment above recorded the size of the file we have just rotated AWAY
-        // from. Under the stalled-size rule that would read as a stall on the next poll
-        // and spend a head compare answering a question nobody asked.
-        if (fresh.valid)
-            m_lastSize = fresh.size;
-        // BOTH CALLS ARE GUARDED, and the order of the first two lines is the reason
-        // the guard has to be here rather than after them: setState() clears
-        // m_status.error for every state that is not Error or Waiting, so a Priming
-        // published after a failed beginGeneration() erases the message it just set —
-        // after which fetchForward() appends the new remote file's bytes onto the old
-        // generation's spool, which the reader is still indexing by offset.
-        if (!beginGeneration(fresh.valid ? fresh.size : 0))
-            return;
-        setState(FetchStatus::State::Priming);
-        const FetchStatus started = status();
-        if (fresh.valid && fresh.size > started.baseOffset) {
-            // Live ONLY IF THE RE-FETCH WORKED, exactly as the append branch below has
-            // always done it. Publishing it regardless clears an error the fetch has
-            // just set — a spool write that failed, or readAt() reporting the link gone
-            // — and leaves a healthy status carrying no message: sourceStatusText() is
-            // empty for Live, so nothing reaches the status bar or the placeholder,
-            // notReadyYet() reads it as an ordinary empty remote log, and tailLoop()
-            // takes the fast poll instead of the 5 s error pacing (bugs.md 40).
-            if (!fetchForward(started.baseOffset, fresh.size))
-                return;
-        }
-        setState(FetchStatus::State::Live);
+        restartGeneration();
         return;
     }
 
     if (byName.size > consumed) {
+        // A rotation the size and handle signals missed — the new file already past where
+        // the old one was read to — would otherwise be spliced onto the old file's bytes at
+        // the old file's offset, and append-only means nothing would ever heal it. So a
+        // continuous fetch checks the last bytes it holds are still there before it appends.
+        if (continuousRotationFor(m_location.toString())
+            && !overlapMatches(current, consumed, SshSession::ReadPattern::Sequential)) {
+            diagLog("ssh", QStringLiteral("rotation detected: %1 — by overlap compare")
+                               .arg(m_location.toString()));
+            beginPendingRotation(false);
+            advancePendingRotation();
+            return;
+        }
         if (fetchForward(consumed, byName.size))
             setState(FetchStatus::State::Live);
         return;

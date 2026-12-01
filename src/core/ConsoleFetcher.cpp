@@ -21,12 +21,15 @@
 #include "DiagnosticLog.h"
 #include "ExecTransport.h"
 #include "RetryCountdown.h"
+#include "RotationContinuation.h"
 #include "SecretStore.h"
 #include "SshExecCommands.h"
 #include "SshPrompter.h"
 #include "SshRetryPolicy.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QThread>
 
@@ -127,6 +130,16 @@ public:
         m_wake.notify_all();
     }
 
+    // File ▸ Reload on a log continued across rotations starts it fresh (SPEC.md §3).
+    void requestFreshGeneration() override
+    {
+        {
+            const std::scoped_lock lock(m_mutex);
+            m_freshRequested = true;
+        }
+        m_wake.notify_all();
+    }
+
 private:
     class Worker : public QThread
     {
@@ -143,6 +156,11 @@ private:
     bool establish();
     bool beginGeneration(qint64 size);
     bool fetchForward(qint64 from, qint64 to);
+    bool restartGeneration();
+    bool takeFreshRequest();
+    bool overlapMatches(const FetchStatus &held, qint64 consumed);
+    void beginPendingRotation();
+    bool advancePendingRotation();
     void setState(FetchStatus::State state);
     void setError(const QString &message);
     void setWaiting(const QString &message);
@@ -173,6 +191,86 @@ private:
     bool                    m_wantsPrompter = false;
     qint64                  m_lastSize = 0;
     qint64                  m_lastMtime = kUnknownMtime;
+    bool                    m_freshRequested = false;   // under m_mutex
+
+    // Worker-only: a rotation being CONTINUED (SshFetcher's PendingRotation, less the handle —
+    // a console has none, so the old file is always found again by its rotated name).
+    struct PendingRotation
+    {
+        bool active = false;
+        bool skipQuiet = false;
+        bool recovered = false;
+        bool clean = true;
+        QElapsedTimer quiet;
+    };
+    PendingRotation         m_pending;
+};
+
+// The far file's offset of the next byte to fetch (SourceFetcher.h, segmentSpoolStart).
+qint64 consumedOf(const FetchStatus &s)
+{
+    return s.baseOffset + s.committedSize - s.segmentSpoolStart;
+}
+
+// The device's files, as RotationRecovery asks for them, over the session already signed in.
+// Existence is its own question, because `tail` on a file that is not there and on one that
+// is empty print the same nothing; and a read is CHUNKED at the line's own chunk size, since
+// one command asking a serial console for megabytes would outlast every deadline it has.
+class ConsoleFarFileOps : public FarFileOps
+{
+public:
+    explicit ConsoleFarFileOps(ConsoleSession &device) : m_device(device) {}
+
+    std::optional<QStringList> listDir(const QString &dir) override
+    {
+        if (!exists(dir))
+            return std::nullopt;
+        QByteArray out;
+        if (!m_device.run(listDirCommand(dir), &out))
+            return std::nullopt;
+        return parseListDirOutput(out);
+    }
+
+    std::optional<QByteArray> readRange(const QString &path, qint64 offset, qint64 length) override
+    {
+        if (!exists(path))
+            return std::nullopt;
+        QByteArray out;
+        const qint64 chunk = qMax<qint64>(1, m_device.chunkBytes());
+        QByteArray buffer;
+        while (out.size() < length) {
+            const qint64 want = qMin(chunk, length - out.size());
+            buffer.resize(qsizetype(want));
+            const qint64 got = m_device.readBytes(path, offset + out.size(), buffer.data(), want);
+            if (got < 0)
+                return std::nullopt;
+            if (got == 0)
+                break;
+            out.append(buffer.constData(), qsizetype(got));
+            if (got < want)
+                break;
+        }
+        return out;
+    }
+
+    std::optional<QByteArray> readWhole(const QString &path, qint64 cap) override
+    {
+        auto out = readRange(path, 0, cap + 1);
+        if (out && out->size() > cap)
+            return std::nullopt;
+        return out;
+    }
+
+private:
+    bool exists(const QString &path)
+    {
+        QByteArray probe;
+        bool there = false;
+        return m_device.run(configExistsCommand(path), &probe)
+            && parseConfigExistsOutput(probe, &there) && there;
+    }
+
+    ConsoleSession &m_device;
 };
 
 void ConsoleFetcher::setState(FetchStatus::State state)
@@ -229,6 +327,9 @@ bool ConsoleFetcher::beginGeneration(qint64 size)
     lock.lock();
     m_status.baseOffset = base;
     m_status.committedSize = 0;
+    // A new spool file: no mark continued into the old one means anything here.
+    m_status.segmentSpoolStart = 0;
+    m_status.segments.clear();
     m_status.totalSize = size;
     m_status.generation = next;   // published LAST, once its file exists and is empty
     return true;
@@ -267,7 +368,7 @@ bool ConsoleFetcher::fetchForward(qint64 from, qint64 to)
         // between this thread and the reader: refreshSize() clamps to this, so a half-written
         // chunk is not merely unlikely to be observed, it is unobservable.
         const std::scoped_lock lock(m_mutex);
-        m_status.committedSize = at - m_status.baseOffset;
+        m_status.committedSize = m_status.segmentSpoolStart + (at - m_status.baseOffset);
     }
     return true;
 }
@@ -387,6 +488,39 @@ bool ConsoleFetcher::establish()
         return false;
     }
 
+    m_lastSize = attrs.size;
+    m_lastMtime = attrs.mtime;
+
+    // A SIGN-IN AGAIN — after a reboot, a dropped line, a device that moved — KEEPS THE HISTORY
+    // of a log continued across rotations (SshFetcher::establish()'s rule, and the case a board
+    // meets more often than a server does: a reboot is the ordinary event on a console). The
+    // same file still holding what was read is carried on from where the spool ends; anything
+    // else rotated while loftail could not look, and is continued with no quiet wait.
+    {
+        const FetchStatus held = status();
+        const bool fresh = takeFreshRequest();
+        if (!fresh && held.generation > 0 && held.committedSize > 0
+            && continuousRotationFor(m_location.toString())) {
+            const qint64 consumed = consumedOf(held);
+            if (!m_pending.active && attrs.size >= consumed && overlapMatches(held, consumed)) {
+                if (attrs.size > consumed && !fetchForward(consumed, attrs.size))
+                    return false;
+                diagLog(m_binding.area, QStringLiteral("%1: signed in again — resumed at %2 in "
+                                                       "the same generation")
+                                            .arg(m_location.toString())
+                                            .arg(consumed));
+                setState(FetchStatus::State::Live);
+                return true;
+            }
+            if (!m_pending.active)
+                beginPendingRotation();
+            m_pending.skipQuiet = true;
+            return advancePendingRotation();
+        }
+        if (fresh)
+            m_pending = {};
+    }
+
     // BEGINGENERATION ANSWERS WHETHER IT WORKED AND THE CALLER ABORTS ON FALSE. A failure
     // leaves the OLD generation published, so carrying on would write this file's bytes onto
     // the end of the previous file's spool — which the reader is still indexing by offset.
@@ -459,6 +593,19 @@ void ConsoleFetcher::pollOnce()
         return;
     }
 
+    if (takeFreshRequest()) {
+        m_pending = {};
+        if (!restartGeneration()) {
+            const std::scoped_lock lock(m_mutex);
+            m_freshRequested = true;
+        }
+        return;
+    }
+    if (m_pending.active) {
+        advancePendingRotation();
+        return;
+    }
+
     const ExecAttrs attrs = m_exec->statPath();
     if (!attrs.ok) {
         // The stat is this transport's one round trip per turn, so it is where a device that
@@ -475,7 +622,8 @@ void ConsoleFetcher::pollOnce()
         return;
     }
 
-    const qint64 consumed = status().baseOffset + status().committedSize;
+    const FetchStatus held = status();
+    const qint64 consumed = consumedOf(held);
     RemoteObservation seen;
     seen.size = attrs.size;
     seen.mtime = attrs.mtime;
@@ -491,24 +639,16 @@ void ConsoleFetcher::pollOnce()
     m_lastMtime = attrs.mtime;
 
     switch (rotationVerdict(seen)) {
-    case RotationVerdict::Rotated: {
-        diagLog(m_binding.area, QStringLiteral("%1: replaced — re-reading").arg(m_location.toString()));
-        setState(FetchStatus::State::Priming);
-        ExecTransport::Trouble trouble = ExecTransport::Trouble::None;
-        QString why;
-        if (!m_exec->openFile(&trouble, &why)) {
-            setWaiting(why);
+    case RotationVerdict::Rotated:
+        // CONTINUED where the log has a rotation scheme and something of the old file is
+        // held (SPEC.md §3); started over otherwise, which is the whole of the old answer.
+        if (held.committedSize > 0 && continuousRotationFor(m_location.toString())) {
+            beginPendingRotation();
+            advancePendingRotation();
             return;
         }
-        const ExecAttrs fresh = m_exec->statPath();
-        if (!beginGeneration(fresh.ok ? fresh.size : 0))
-            return;
-        // Live only if the fetch actually worked, exactly as the append branch below: a Live
-        // carrying no message reads as a healthy tail everywhere (bugs.md 40).
-        if (fetchForward(status().baseOffset, fresh.ok ? fresh.size : 0))
-            setState(FetchStatus::State::Live);
+        restartGeneration();
         return;
-    }
     case RotationVerdict::CompareNow:
     case RotationVerdict::ComparePaced:
         // A rewrite in place that grew would need the head compared, which costs a read over a
@@ -520,11 +660,139 @@ void ConsoleFetcher::pollOnce()
     }
 
     if (attrs.size > consumed) {
+        // Append-only is what continuous mode is, so the bytes the spool ends with are checked
+        // to still be where they were before anything is added after them — the only way a
+        // console notices a rotation that grew past where the old file was read to, this
+        // transport comparing no heads.
+        if (continuousRotationFor(m_location.toString()) && !overlapMatches(held, consumed)) {
+            diagLog(m_binding.area, QStringLiteral("%1: rotated — caught by overlap compare")
+                                        .arg(m_location.toString()));
+            beginPendingRotation();
+            advancePendingRotation();
+            return;
+        }
         if (fetchForward(consumed, attrs.size))
             setState(FetchStatus::State::Live);
         return;
     }
     setState(FetchStatus::State::Live);
+}
+
+// Start the log over from the file now at its path: the answer to a rotation with no scheme
+// set, and Reload's fresh start with one.
+bool ConsoleFetcher::restartGeneration()
+{
+    diagLog(m_binding.area, QStringLiteral("%1: replaced — re-reading").arg(m_location.toString()));
+    setState(FetchStatus::State::Priming);
+    ExecTransport::Trouble trouble = ExecTransport::Trouble::None;
+    QString why;
+    if (!m_exec->openFile(&trouble, &why)) {
+        setWaiting(why);
+        return false;
+    }
+    const ExecAttrs fresh = m_exec->statPath();
+    if (!beginGeneration(fresh.ok ? fresh.size : 0))
+        return false;
+    if (fresh.ok) {
+        m_lastSize = fresh.size;
+        m_lastMtime = fresh.mtime;
+    }
+    // Live only if the fetch actually worked, exactly as the append branch: a Live carrying no
+    // message reads as a healthy tail everywhere (bugs.md 40).
+    if (!fetchForward(status().baseOffset, fresh.ok ? fresh.size : 0))
+        return false;
+    setState(FetchStatus::State::Live);
+    return true;
+}
+
+bool ConsoleFetcher::takeFreshRequest()
+{
+    const std::scoped_lock lock(m_mutex);
+    return std::exchange(m_freshRequested, false);
+}
+
+bool ConsoleFetcher::overlapMatches(const FetchStatus &held, qint64 consumed)
+{
+    const qint64 k = qMin(kRotationOverlapBytes, held.committedSize - held.segmentSpoolStart);
+    if (k <= 0 || consumed < k)
+        return true;
+    QByteArray remote(qsizetype(k), '\0');
+    const qint64 got = m_device->readBytes(m_location.path, consumed - k, remote.data(), k);
+    if (got < 0)
+        return true;   // the link, not evidence: the fetch that follows reports it
+    if (got < k)
+        return false;
+    return remote == spoolRange(spoolPath(held.generation), held.committedSize - k,
+                                held.committedSize);
+}
+
+void ConsoleFetcher::beginPendingRotation()
+{
+    m_pending = {};
+    m_pending.active = true;
+    m_pending.quiet.start();
+    diagLog(m_binding.area, QStringLiteral("%1: rotated — will be continued")
+                                .arg(m_location.toString()));
+}
+
+// Read the old file's unread tail by its rotated name once it has been quiet, then join the
+// new file on with a mark. True once joined; false while waiting, or when it failed (which
+// has then said why).
+bool ConsoleFetcher::advancePendingRotation()
+{
+    if (!m_pending.recovered) {
+        if (!m_pending.skipQuiet && m_pending.quiet.elapsed() < kRotationQuiesceMs)
+            return false;
+        const FetchStatus held = status();
+        RecoveryRequest request;
+        request.logPath = m_location.path;
+        request.consumed = consumedOf(held);
+        request.witness = segmentWitness(spoolPath(held.generation), held.segmentSpoolStart,
+                                         held.committedSize);
+        ConsoleFarFileOps ops(*m_device);
+        RecoveryResult result;
+        if (const auto scheme = continuousRotationFor(m_location.toString()))
+            result = recoverRotatedTail(*scheme, request, ops);
+        diagLog(m_binding.area, describeJoin(m_location.toString(), result));
+        if (!result.remainder.isEmpty()) {
+            if (!appendToSpool(spoolPath(held.generation), result.remainder)) {
+                setError(Tr::tr("Cannot write to the local cache file %1.")
+                             .arg(spoolPath(held.generation)));
+                return false;
+            }
+            const std::scoped_lock lock(m_mutex);
+            m_status.committedSize += result.remainder.size();
+        }
+        m_pending.recovered = true;
+        m_pending.clean = result.isClean();
+    }
+
+    ExecTransport::Trouble trouble = ExecTransport::Trouble::None;
+    QString why;
+    if (!m_exec->openFile(&trouble, &why)) {
+        setWaiting(why);
+        return false;
+    }
+    const ExecAttrs fresh = m_exec->statPath();
+    {
+        // THE MARK BEFORE THE NEW FILE'S FIRST BYTE, under the same lock as the commit it
+        // precedes — so no reader can see those bytes without seeing where they begin.
+        const std::scoped_lock lock(m_mutex);
+        SegmentMark mark;
+        mark.start = m_status.committedSize;
+        mark.whenMs = QDateTime::currentMSecsSinceEpoch();
+        mark.kind = m_pending.clean ? SegmentMark::Kind::Continued : SegmentMark::Kind::Gap;
+        m_status.segments.append(mark);
+        m_status.segmentSpoolStart = m_status.committedSize;
+        m_status.baseOffset = 0;
+    }
+    m_pending = {};
+    m_lastSize = fresh.ok ? fresh.size : 0;
+    m_lastMtime = fresh.ok ? fresh.mtime : kUnknownMtime;
+    if (fresh.ok && fresh.size > 0 && !fetchForward(0, fresh.size))
+        return false;
+    setState(FetchStatus::State::Live);
+    return true;
 }
 
 void ConsoleFetcher::tailLoop()

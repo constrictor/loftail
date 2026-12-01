@@ -18,6 +18,7 @@
 
 #include "Document.h"
 
+#include "ChainedLogSource.h"
 #include "ContextEmitter.h"
 #include "IFormatProvider.h"
 #include "Indexer.h"
@@ -25,6 +26,7 @@
 #include "ManualFormatProvider.h"
 #include "PatternCompiler.h"
 #include "RemoteLocation.h"
+#include "RotationContinuation.h"
 #include "SpooledLogSource.h"
 #include "TimestampParser.h"
 
@@ -253,13 +255,41 @@ bool Document::prepare(const QString &rawPath,
     return true;
 }
 
+std::unique_ptr<LogSource> Document::openSource(OpenPolicy policy, QString *error)
+{
+    std::unique_ptr<LogSource> source = openLogSource(m_path, policy, error);
+    // A LOCAL log with a rotation scheme — a spooled one continues its rotations in its
+    // fetcher, and an archived member never rotates. Asked at every open, so a scheme set
+    // while the log was open applies from its next reopen, and one cleared drops the history.
+    // A source that would not open keeps the history: that is a log caught between a
+    // rename and its recreate, or gone for a while, and what rotated out of it is no less
+    // worth keeping for that.
+    if (!source)
+        return source;
+    const bool local = !logPathIsSpooled(m_path);
+    if (!local || !continuousRotationFor(m_path)) {
+        if (local)
+            m_rotationHistory.reset();
+        return source;
+    }
+    if (!m_rotationHistory)
+        m_rotationHistory = std::make_shared<RotationHistory>(m_path);
+    if (!m_rotationHistory->isValid()) {
+        // No cache to keep a history in: read the log as if it had no scheme, which costs
+        // only the continuation, rather than refusing to read it at all.
+        m_rotationHistory.reset();
+        return source;
+    }
+    return std::make_unique<ChainedLogSource>(m_path, m_rotationHistory, std::move(source));
+}
+
 // Open m_path and resolve the encoding and the format from the first ~64 KB of it.
 // Shared by prepare() and resume() so the two cannot drift about what "settled" means:
 // a log that was not there when it was opened settles its format from the bytes that
 // eventually arrive, and by exactly the same code that a present one does.
 bool Document::openAndSettleFormat(IFormatProvider &provider, OpenPolicy policy, QString *error)
 {
-    m_source = openLogSource(m_path, policy, error);
+    m_source = openSource(policy, error);
     if (!m_source)
         return false;
 
@@ -385,7 +415,7 @@ bool Document::resume(IFormatProvider &provider, ResumeScan scan)
     } else {
         // The format came from bytes we have already seen; keep it (invariant #3 —
         // the pattern is not recompiled) exactly as rescan() does.
-        m_source = openLogSource(m_path, OpenPolicy::Reuse, &openError);
+        m_source = openSource(OpenPolicy::Reuse, &openError);
         if (!m_source)
             return false;
     }
@@ -463,7 +493,7 @@ bool Document::reopen()
     // work at all (§6.3) — which is also why a reload re-reads what has been FETCHED and
     // is not a way to make the far end be asked again. File ▸ Reconnect is that.
     QString openError;
-    m_source = openLogSource(m_path, OpenPolicy::Reuse, &openError);
+    m_source = openSource(OpenPolicy::Reuse, &openError);
     if (!m_source) {
         // Caught in the gap between a rotation's rename and its recreate, or the log
         // really has gone. Where it is simply not there, that is a WAIT rather than an

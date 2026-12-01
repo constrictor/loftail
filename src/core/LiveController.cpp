@@ -166,6 +166,7 @@ void LiveController::syncBaseline()
     // which is the only thing that knows how to re-resolve its own origin.
     LogSource *src = m_document ? m_document->source() : nullptr;
     m_lastSize = src ? src->size() : 0;
+    m_lastSegments = src ? src->segments().size() : 0;
 }
 
 void LiveController::start()
@@ -244,6 +245,9 @@ void LiveController::checkNow()
     // Reading it afterwards would let the last chunk land in the window between the two
     // and be dropped — the records would simply never appear, with no error anywhere.
     const bool sourceFinished = src->isComplete();
+    // Taken before anything below can re-sync the baseline: ingestAppended() ends in
+    // syncBaseline(), which would otherwise swallow the very mark this tick is to announce.
+    const qsizetype knownSegments = m_lastSegments;
 
     // Rotation-by-replace: the thing at the source's ORIGIN is no longer the thing it
     // holds — a rename+recreate at a local path, or a rotated remote file. Only the
@@ -386,6 +390,20 @@ void LiveController::checkNow()
         ingestAppended();
     } else {
         m_lastSize = newSize; // no growth (or a spurious watcher tick)
+    }
+
+    // A rotation CONTINUED since the last tick: the records above stay, the new file's are
+    // below them, and the reader is told once (SPEC.md §3). After the ingest, so whoever
+    // hears it can already see the records the mark sits above.
+    //
+    // The source is asked for AGAIN rather than through `src`: settleFirstBytes() resumes
+    // the document, which replaces its source, and the pointer taken at the top of this
+    // tick then names a destroyed object.
+    if (const LogSource *now = m_document->source()) {
+        const SegmentMarks marks = now->segments();
+        m_lastSegments = marks.size();
+        if (now == src && marks.size() > knownSegments)
+            emit rotationContinued(marks.last());
     }
 
     publishSourceStatus();

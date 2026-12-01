@@ -24,6 +24,7 @@
 #include <QList>
 #include <QPair>
 #include <QString>
+#include <QStringList>
 #include <QtGlobal>
 
 namespace loftail {
@@ -204,6 +205,25 @@ QString streamReadCommand(const QString &path, qint64 offset);
 // a shell is written down in the one file whose commands tst_sshexec runs through a real
 // `/bin/sh` — a PID is an integer and is printed as one, so nothing here needs quoting.
 QString killCommand(qint64 pid);
+
+// --- Continuous rotation: reading the file a log was rotated to (SPEC.md §3) ---
+//
+// The log a fetcher follows is one path, read through the stream and the size ladder.
+// When it rotates, the old file's unread tail is in ANOTHER file — `app.log.1`, or one
+// named by date — so these two read a path the session was not connected for, once.
+
+// Bytes [offset, offset + length) of `path` on stdout, or nothing with exit status 3 when
+// it is not a regular file. The bounded readCommand() pipeline with a `test -f` in front:
+// a missing file and an empty one must not be the same empty stdout, because "not there"
+// sends the caller on to the next candidate while "empty" is a verified answer.
+QString siblingReadCommand(const QString &path, qint64 offset, qint64 length);
+
+// The entries of `dir`, one per line. `-1A`: one name per line, hidden ones included
+// (a rotated file is never hidden, but a template might name one), `.` and `..` not —
+// both busybox and coreutils spell it so. `--` before the quoted path for the reason the
+// redirects elsewhere give.
+QString listDirCommand(const QString &dir);
+QStringList parseListDirOutput(const QByteArray &out);
 
 // --- The config-file editor's whole-file operations (SPEC.md §4) -------------
 //

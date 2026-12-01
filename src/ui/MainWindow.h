@@ -25,6 +25,7 @@
 #include "SerialDevices.h"
 #include "SerialProfileStore.h"
 #include "LogFileStore.h"
+#include "LogSegment.h"
 #include "LogSettingsStore.h"
 #include "LogView.h"
 #include "RestartTarget.h" // std::optional<RestartTarget> needs it complete
@@ -531,6 +532,7 @@ private:
     // Say that the log on screen was replaced or truncated behind us and re-read
     // (SPEC.md §3). The reload itself is unchanged; this is the sentence it lacked.
     void announceReload(ReloadCause cause, const QString &path);
+    void announceRotationContinued(const SegmentMark &mark, const QString &path);
 
     // Open `path` under `settings`. When the pattern matches no sample record,
     // Preferences is offered first (SPEC.md §4) — there is deliberately no way in for a

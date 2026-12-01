@@ -23,6 +23,8 @@
 #include "WrapMetrics.h"
 #include "WrapMode.h"
 
+#include "LogSegment.h"
+
 #include <QAbstractScrollArea>
 #include <QVector>
 
@@ -671,6 +673,25 @@ private:
     // wash of the highlight colour would vanish into it.
     void paintFlash(QPainter &p);
     QRect flashRect() const; // viewport rect of the flashed record, empty when off screen
+
+public:
+    // A ROTATION CONTINUED, drawn where it joins (SPEC.md §3, ARCHITECTURE.md §7.1): a rule
+    // over the top edge of the first record the new file holds, wherever that record is in
+    // view — under a filter too, the rule then going over the first VISIBLE record past the
+    // join. Not a line of the geometry (invariant #6): no record moves, no scroll position
+    // changes, and the prefix sums never hear of it. The digest strip draws none, its rows
+    // being in timestamp order rather than file order. Public for the tests, which read the
+    // rule's y off it before they read its pixels.
+    struct RotationDivider
+    {
+        int         y = 0;
+        SegmentMark mark;
+    };
+    QList<RotationDivider> rotationDividers() const;
+
+private:
+    void paintRotationDividers(QPainter &p);
+    QString rotationDividerTip(int y) const;
     void stopFlash();
     // Focus a record and select it WITHOUT scrolling. setCurrentRecord() is the
     // interactive form and deliberately scrolls; a filter restore must not, because

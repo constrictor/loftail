@@ -37,6 +37,7 @@
 #include "ManualFormatProvider.h"
 #include "PathTrouble.h"
 #include "RemoteLocation.h"
+#include "RotationFetchOptions.h"
 #include "ExecSizeProbe.h"
 #include "SshExecCommands.h"
 #include "SshFetcher.h"
@@ -329,6 +330,7 @@ private slots:
     void connectsAndReadsTheRemoteFile();
     void followsAppendsFromTheRealServer();
     void detectsRealRotation();
+    void aRotationIsContinuedWithWhatTheOldFileHadUnread();
     void reportsAnUnreachableHostClearly();
 
     // THE FIRST-EVER CONNECT (§6.3, §6.3.2). Everything else in this file connects with
@@ -1537,6 +1539,57 @@ void TestSshLive::detectsRealRotation()
              "the rotation was never detected");
 
     remoteShell(QStringLiteral("rm -f %1.1").arg(m_remotePath));
+}
+
+// A ROTATION CONTINUED rather than re-read (SPEC.md §3), against a real server: the line
+// written to the log just before it was renamed is read back — through the still-open handle
+// over SFTP, through the rotated name over the exec fallback — and the new file is joined on
+// below it, in the same generation, with nothing already indexed re-read. Named for every run,
+// because the two transports reach the old file by entirely different routes.
+void TestSshLive::aRotationIsContinuedWithWhatTheOldFileHadUnread()
+{
+    const QString pattern = QStringLiteral("%d{%Y-%m-%d %H:%M:%S,%q} [%t] %-5p %c - %m%n");
+    QVERIFY(writeRemote("2026-07-21 00:00:01,000 [t0] INFO  logger.old - before\n"));
+    setRotationTemplate(m_url, QStringLiteral("{name}.1"));
+
+    Document doc;
+    QVERIFY(doc.open(m_url, pattern, Encoding::Utf8, QTimeZone::utc()));
+    LogModel model(&doc);
+    LiveController live(&doc, &model);
+    wireResume(live, doc, model, pattern);
+    live.start();
+    QVERIFY2(waitFor([&] {
+                 live.checkNow();
+                 return model.rowCount() == 1;
+             },
+                      kFetchWaitMs),
+             "the first record never arrived");
+
+    int rescans = 0;
+    int continued = 0;
+    connect(&live, &LiveController::rescanned, &live, [&] { ++rescans; });
+    connect(&live, &LiveController::rotationContinued, &live, [&] { ++continued; });
+
+    // Written and rotated away in ONE remote command, so no poll can land between the two:
+    // the middle line exists only in the old file by the time loftail looks.
+    QVERIFY(remoteShell(QStringLiteral(
+        "printf '%s\\n' '2026-07-21 00:00:02,000 [t0] WARN  logger.old - unread' >> %1 && "
+        "mv %1 %1.1 && "
+        "printf '%s\\n' '2026-07-21 00:00:05,000 [t9] ERROR logger.new - after' > %1")
+                                .arg(m_remotePath)));
+
+    const bool joined = waitFor([&] {
+        live.checkNow();
+        return continued > 0 && model.rowCount() == 3;
+    }, kFetchWaitMs);
+    remoteShell(QStringLiteral("rm -f %1.1").arg(m_remotePath));
+    clearRotationTemplates();
+    QVERIFY2(joined, qPrintable(QStringLiteral("rows %1, continued %2, rescans %3")
+                                    .arg(model.rowCount()).arg(continued).arg(rescans)));
+    QCOMPARE(rescans, 0);
+    QCOMPARE(doc.source()->segments().size(), 1);
+    QCOMPARE(doc.source()->segments().first().kind, SegmentMark::Kind::Continued);
+    QVERIFY(doc.index().loggers.names().contains(QStringLiteral("logger.new")));
 }
 
 void TestSshLive::reportsAnUnreachableHostClearly()
