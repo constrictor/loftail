@@ -373,6 +373,12 @@ private:
     // openFile()'s single funnel, which is what keeps a command line, a recent-files entry and a
     // restored session from silently getting the defaults.
     void primeSerialProfile(const RemoteLocation &location);
+    // Carry the log's Rotation template to whatever follows it — the address-keyed store a
+    // spooled log's fetcher re-reads every poll, or the Document of a local log. From the
+    // open funnel, after Preferences, and from Apply to current file, so a template edited
+    // on an open log is in force at its next rotation.
+    void primeRotation(const QString &path);
+    void reprimeRotations();
     // A discovered log's poll, tail-start, compression and console preset, from its TYPE.
     void primeDiscoveredRemote(const RemoteLocation &location);
     // File ▸ Remote Parameters (M28).

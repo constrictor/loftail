@@ -209,6 +209,8 @@ private slots:
     void theSettingsAppliedAreWhatTheEntrySaysWhenOkIsPressed();
     void everyProfileFieldRoundTripsThroughTheEditor();
     void trailingWhitespaceInTheRestartScriptLeavesNoEntryBehind();
+    void theRotationTemplateIsTrimmedAndNoneStoresNothing();
+    void theRotationNoteSaysWhatATemplateFindsOrWhyItIsRefused();
     void theDialogsFloorDoesNotGrowWithTheSettingsPanel();
     void emptySampleIsHarmless();
     void theEmptyPreviewSaysSoOnTheTableAndTheMatchCountBelowIt();
@@ -1185,6 +1187,9 @@ void TestPreferences::everyProfileFieldRoundTripsThroughTheEditor()
     // contain a newline, and a control that flattened it would run the first command and
     // silently drop the rest.
     p.restartScript = QStringLiteral("#!/bin/sh\nset -e\nsystemctl restart app");
+    // NOT one of the presets, so the editable combo has to carry typed text rather than a
+    // chosen row — the half of that control currentData() would lose.
+    p.rotation = QStringLiteral("../archive/{name}-%Y%m%d");
     t.setDefaults(p);
 
     PreferencesDialog dlg(t, QStringLiteral("app.log"), sample());
@@ -1204,6 +1209,9 @@ void TestPreferences::everyProfileFieldRoundTripsThroughTheEditor()
     auto *restart = dlg.findChild<QPlainTextEdit *>(QStringLiteral("profileRestartScript"));
     QVERIFY(restart);
     QCOMPARE(restart->toPlainText(), p.restartScript);
+    auto *rotation = dlg.findChild<QComboBox *>(QStringLiteral("profileRotation"));
+    QVERIFY(rotation);
+    QCOMPARE(rotation->currentText(), p.rotation);
 
     // Read back off the TREE, not off the editor: what matters is that a trip through
     // the dialog leaves the node holding what it held.
@@ -1235,6 +1243,54 @@ void TestPreferences::trailingWhitespaceInTheRestartScriptLeavesNoEntryBehind()
     dlg.accept();
     QVERIFY2(!dlg.fileProfile().has_value(),
              "whitespace at the end of the script gave the log an entry of its own");
+}
+
+// The same trim for the Rotation template, whose combo is editable for exactly the reason
+// this would bite: a template typed with a trailing space differs from the one inherited.
+// And choosing the None row must store an EMPTY string, never the word "None", which is
+// prose and would be refused as a template in every other language.
+void TestPreferences::theRotationTemplateIsTrimmedAndNoneStoresNothing()
+{
+    LogSettingsTree t;
+    LogProfile inherited = LogProfile::builtIn();
+    inherited.rotation = QStringLiteral("{name}.1");
+    t.setDefaults(inherited);
+
+    {
+        PreferencesDialog dlg(t, QStringLiteral("app.log"), sample());
+        dlg.selectLog(QStringLiteral("/var/log/app.log"), std::nullopt, inherited);
+        auto *rotation = dlg.findChild<QComboBox *>(QStringLiteral("profileRotation"));
+        QVERIFY(rotation);
+        QCOMPARE(rotation->currentText(), inherited.rotation);
+        rotation->setEditText(inherited.rotation + QStringLiteral("  "));
+        dlg.accept();
+        QVERIFY2(!dlg.fileProfile().has_value(),
+                 "whitespace around the rotation template gave the log an entry of its own");
+    }
+    {
+        PreferencesDialog dlg(t, QStringLiteral("app.log"), sample());
+        dlg.selectLog(QStringLiteral("/var/log/app.log"), std::nullopt, inherited);
+        auto *rotation = dlg.findChild<QComboBox *>(QStringLiteral("profileRotation"));
+        rotation->setCurrentIndex(0);
+        dlg.accept();
+        QVERIFY(dlg.fileProfile().has_value());
+        QCOMPARE(dlg.fileProfile()->rotation, QString());
+    }
+}
+
+void TestPreferences::theRotationNoteSaysWhatATemplateFindsOrWhyItIsRefused()
+{
+    LogSettingsTree t;
+    PreferencesDialog dlg(t, QStringLiteral("app.log"), sample());
+    auto *rotation = dlg.findChild<QComboBox *>(QStringLiteral("profileRotation"));
+    auto *note = dlg.findChild<QLabel *>(QStringLiteral("profileRotationNote"));
+    QVERIFY(rotation && note);
+    rotation->setEditText(QStringLiteral("{name}.1"));
+    QVERIFY2(note->text().contains(QStringLiteral("app.log.1")), qPrintable(note->text()));
+    const QString good = note->text();
+    rotation->setEditText(QStringLiteral("{name}.%Q"));
+    QVERIFY(note->text() != good);
+    QVERIFY2(note->text().contains(QStringLiteral("%Q")), qPrintable(note->text()));
 }
 
 void TestPreferences::theDialogsFloorDoesNotGrowWithTheSettingsPanel()

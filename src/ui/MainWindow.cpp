@@ -68,6 +68,7 @@
 #include "RemoteBrowserDialog.h"
 #include "RemoteParametersDialog.h"
 #include "OpenSerialDialog.h"
+#include "RotationFetchOptions.h"
 #include "SerialDevices.h"
 #include "SerialEnumerator.h"
 #include "SerialFetchOptions.h"
@@ -3088,6 +3089,7 @@ bool MainWindow::openFile(const QString &rawPath, const QString &pattern)
         discovered && discovered->transport == RemoteLocation::Transport::Discovered) {
         primeDiscoveredRemote(*discovered);
     }
+    primeRotation(path);
 
     // An archive naming no member cannot be opened, so ask which log is wanted —
     // EXACTLY HERE and nowhere else. Document::prepare(), rescan() and session restore
@@ -3705,6 +3707,32 @@ void MainWindow::showPreferences()
         if (!(stored == resolvedProfile(activePath)))
             applyProfileToActive(stored);
     }
+    // EVERY open log, not only the active one: a Rotation template set on a pattern node
+    // reaches each log the node claims, and the setting needs no rescan to take effect —
+    // it is asked at the log's next rotation.
+    reprimeRotations();
+}
+
+void MainWindow::primeRotation(const QString &path)
+{
+    const QString templ = resolvedProfile(path).rotation;
+    // AN ARCHIVED LOG NEVER ROTATES — a member is written once — so the setting is inert
+    // there, and an archive address is never primed. That also keeps a remote container's
+    // own spool (keyed by the container's address, which is never a log of its own) out
+    // of continuous mode: a rotating container is the transport's to rescan.
+    if (ArchiveLocation::split(path))
+        return;
+    if (RemoteLocation::isRemote(path)) {
+        setRotationTemplate(path, templ);
+        return;
+    }
+}
+
+void MainWindow::reprimeRotations()
+{
+    for (const auto &ctx : std::as_const(m_contexts))
+        if (ctx && ctx->doc)
+            primeRotation(ctx->doc->path());
 }
 
 void MainWindow::applyProfileToActive(const LogProfile &p)
@@ -3727,8 +3755,10 @@ void MainWindow::applyProfileToActive(const LogProfile &p)
     stored.configPath = p.configPath;
     stored.restartScript = p.restartScript;
     stored.serialProfile = p.serialProfile;
+    stored.rotation = p.rotation;
     ctx->fileSettings.profile = stored;
     persistFileSettings(ctx);
+    primeRotation(path);
     for (DocumentView *v : std::as_const(ctx->views))
         v->logView()->setWrapMode(p.wrapMode);
 

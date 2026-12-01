@@ -46,6 +46,9 @@ constexpr auto kRestartScriptKey = "restartScript";
 // struct default, which is benign, where a bump would make it refuse the whole
 // file and freeze every setting for every log rather than lose one field.
 constexpr auto kSerialProfileKey = "serialProfile";
+// The same: an added key, no bump. Absent reads as None, which is what every log stored
+// before the setting existed was doing.
+constexpr auto kRotationKey = "rotation";
 } // namespace
 
 LogProfile LogProfile::builtIn()
@@ -72,6 +75,7 @@ QJsonObject logProfileToJson(const LogProfile &p)
     o.insert(QLatin1String(kConfigPathKey), p.configPath);
     o.insert(QLatin1String(kRestartScriptKey), p.restartScript);
     o.insert(QLatin1String(kSerialProfileKey), p.serialProfile);
+    o.insert(QLatin1String(kRotationKey), p.rotation);
     return o;
 }
 
@@ -105,6 +109,8 @@ LogProfile logProfileFromJson(const QJsonObject &o)
     // round-trips with no encoding of its own.
     p.restartScript = o.value(QLatin1String(kRestartScriptKey)).toString();
     p.serialProfile = o.value(QLatin1String(kSerialProfileKey)).toString();
+    // A plain read again: an empty template and an absent key are both None.
+    p.rotation = o.value(QLatin1String(kRotationKey)).toString();
     return p;
 }
 

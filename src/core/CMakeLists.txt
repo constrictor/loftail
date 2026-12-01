@@ -66,6 +66,8 @@ add_library(loftail_core STATIC
     RotationRecovery.cpp
     RotationRecovery.h
     RotationExpand.cpp
+    RotationFetchOptions.cpp
+    RotationFetchOptions.h
     # M11 — remote sources. RemoteLocation is the ssh:// URL value type and the
     # path-shaped helpers built on it; it never touches libssh2 and is ALWAYS
     # compiled, so a build without SSH support still recognises, persists and
