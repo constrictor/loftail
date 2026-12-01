@@ -205,6 +205,22 @@ qt_add_executable(tst_pathtrouble tst_pathtrouble.cpp)
 target_link_libraries(tst_pathtrouble PRIVATE loftail_core Qt6::Test)
 add_test(NAME tst_pathtrouble COMMAND tst_pathtrouble)
 
+# Continuous rotation's pure half: what a rotated-out log is called, and which of the
+# files that name could be is believed. UNGATED — the template and the overlap rule must
+# answer identically in every build. The recovery case linking the archive target only
+# where it exists is what reaches the libarchive expander; without it the same binary
+# asserts that a compressed rotated file is reported as a gap rather than misread.
+qt_add_executable(tst_rotationscheme tst_rotationscheme.cpp)
+target_link_libraries(tst_rotationscheme PRIVATE loftail_core Qt6::Test)
+add_test(NAME tst_rotationscheme COMMAND tst_rotationscheme)
+
+qt_add_executable(tst_rotationrecovery tst_rotationrecovery.cpp)
+target_link_libraries(tst_rotationrecovery PRIVATE loftail_core Qt6::Test)
+if(LOFTAIL_HAVE_ARCHIVE)
+    target_link_libraries(tst_rotationrecovery PRIVATE ${LOFTAIL_ARCHIVE_TARGET})
+endif()
+add_test(NAME tst_rotationrecovery COMMAND tst_rotationrecovery)
+
 qt_add_executable(tst_restarttarget tst_restarttarget.cpp)
 target_link_libraries(tst_restarttarget PRIVATE loftail_core Qt6::Test)
 add_test(NAME tst_restarttarget COMMAND tst_restarttarget)

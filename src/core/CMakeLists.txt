@@ -56,6 +56,16 @@ add_library(loftail_core STATIC
     # testable with no QApplication.
     DensityMap.cpp
     DensityMap.h
+    # Continuous rotation: what a rotated-out log is called (a name template), and how
+    # its unread tail is found and believed on whichever machine the log is on. Pure,
+    # always compiled; the one libarchive-touching part (expanding a compressed rotated
+    # file) is an empty function in a build without it.
+    LogSegment.h
+    RotationScheme.cpp
+    RotationScheme.h
+    RotationRecovery.cpp
+    RotationRecovery.h
+    RotationExpand.cpp
     # M11 — remote sources. RemoteLocation is the ssh:// URL value type and the
     # path-shaped helpers built on it; it never touches libssh2 and is ALWAYS
     # compiled, so a build without SSH support still recognises, persists and

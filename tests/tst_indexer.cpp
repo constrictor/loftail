@@ -85,6 +85,11 @@ private slots:
     void lineLongerThanChunk();
     void prefixSumRoundTrip();
     void prefixSumLineCap();
+    void aRotationMarkEndsTheLineAndTheRecordOpenAtIt();
+    void aSegmentsOwnByteOrderMarkIsSteppedOver();
+    void aUtf16SegmentWithItsOwnMarkIndexesLikeAFileStart();
+    void anAppendedTailAcrossAMarkIndexesExactlyWhatOnePassWould();
+    void anIndexWithNoMarksIsUnchanged();
 };
 
 void TestIndexer::recordIsThirtyTwoBytes()
@@ -450,6 +455,167 @@ void TestIndexer::prefixSumLineCap()
     // Any display line within the tall record maps to record 0.
     QCOMPARE(idx.recordAtLine(RecordIndex::kDisplayLineCap - 1), 0);
     QCOMPARE(idx.recordAtLine(RecordIndex::kDisplayLineCap), 1);
+}
+
+
+namespace {
+SegmentMarks marksAt(std::initializer_list<qint64> starts)
+{
+    SegmentMarks m;
+    for (const qint64 s : starts)
+        m.append(SegmentMark{s, 0, SegmentMark::Kind::Continued});
+    return m;
+}
+
+// The indexer's own spelling of the scan, so a case can hand it a source with marks.
+RecordIndex indexSource(MemoryLogSource &src, Encoding enc = Encoding::Utf8)
+{
+    auto r = PatternCompiler::compile(QString::fromUtf8("%d{%Y-%m-%d %H:%M:%S,%q} [%t] %-5p %c - %m%n"));
+    Q_ASSERT(r);
+    const Decoder dec = Decoder::detect(src.bytesCopy(0, qMin<qint64>(src.size(), 64 * 1024)), enc);
+    Indexer indexer(r.value(), dec, QTimeZone::utc());
+    return indexer.index(src);
+}
+} // namespace
+
+// A rotation that is continued rather than rescanned leaves two files one after the
+// other in one byte space (LogSegment.h). The old file may end mid-line — a writer
+// rotated between two writes of one line, or simply never wrote the trailing newline —
+// and the new file may OPEN with a line that is not a record start. Neither may cross
+// the join: the old file's last line is a line of its own, and the new file's first
+// line is not a continuation of a record from a different file.
+void TestIndexer::aRotationMarkEndsTheLineAndTheRecordOpenAtIt()
+{
+    const QByteArray oldFile =
+        "2026-07-21 14:32:05,123 [main] ERROR app.core - Exception:\n"
+        "    at foo()"; // no trailing newline: the file ends mid-line
+    const QByteArray newFile =
+        "    at bar()\n" // a continuation-shaped first line
+        "2026-07-21 14:33:00,000 [main] INFO  app.core - restarted\n";
+    MemoryLogSource src(oldFile + newFile);
+    src.setSegments(marksAt({oldFile.size()}));
+    const RecordIndex idx = indexSource(src);
+
+    QCOMPARE(idx.records.size(), 3);
+    // The old file's record keeps its continuation and ends EXACTLY at the join.
+    QCOMPARE(idx.records.at(0).lineCount, quint16(2));
+    QCOMPARE(idx.records.at(0).offset + qint64(idx.records.at(0).length), qint64(oldFile.size()));
+    // The new file's first line is an unparsed record of its own, starting at the join.
+    QCOMPARE(idx.records.at(1).offset, qint64(oldFile.size()));
+    QCOMPARE(idx.records.at(1).priorityEnum(), Priority::Unknown);
+    QCOMPARE(idx.records.at(1).lineCount, quint16(1));
+    QCOMPARE(idx.records.at(2).priorityEnum(), Priority::Info);
+
+    // The control: without the mark, the same bytes join the two lines into one and
+    // fold the new file's first line into the old file's record — which is what the
+    // mark exists to prevent, so the case cannot pass against a mark that does nothing.
+    MemoryLogSource plain(oldFile + newFile);
+    const RecordIndex joined = indexSource(plain);
+    QCOMPARE(joined.records.size(), 2);
+}
+
+// The new file is a FILE: if it starts with this encoding's byte-order mark, the mark is
+// stepped over as bomLength() is at offset 0. Left in, ConvertInitialBom keeps U+FEFF in
+// the decoded line, the `^` of recordStartRe fails on it, and the new file's first record
+// arrives as unparsed text (invariant #8: the comparison is on bytes).
+void TestIndexer::aSegmentsOwnByteOrderMarkIsSteppedOver()
+{
+    const QByteArray bom("\xEF\xBB\xBF", 3);
+    const QByteArray oldFile = bom + "2026-07-21 14:32:05,123 [main] INFO  a - one\n";
+    const QByteArray newFile = bom + "2026-07-21 14:33:05,123 [main] WARN  b - two\n";
+    MemoryLogSource src(oldFile + newFile);
+    src.setSegments(marksAt({oldFile.size()}));
+    const RecordIndex idx = indexSource(src, Encoding::Auto);
+
+    QCOMPARE(idx.records.size(), 2);
+    QCOMPARE(idx.records.at(0).offset, qint64(3));
+    QCOMPARE(idx.records.at(1).offset, qint64(oldFile.size() + 3));
+    QCOMPARE(idx.records.at(1).priorityEnum(), Priority::Warn);
+    QCOMPARE(idx.loggers.name(idx.records.at(1).loggerId), QStringLiteral("b"));
+}
+
+// The same in UTF-16, where a newline is two bytes and a BOM is two as well — the case
+// a byte-level separator could not have been written for without knowing the encoding.
+void TestIndexer::aUtf16SegmentWithItsOwnMarkIndexesLikeAFileStart()
+{
+    const auto utf16le = [](const QString &s) {
+        QByteArray out("\xFF\xFE", 2);
+        for (const QChar c : s) {
+            out.append(char(c.unicode() & 0xFF));
+            out.append(char(c.unicode() >> 8));
+        }
+        return out;
+    };
+    const QByteArray oldFile = utf16le(QStringLiteral(
+        "2026-07-21 14:32:05,123 [main] ERROR a - first\n"
+        "  tail of the old file, unterminated"));
+    const QByteArray newFile = utf16le(QStringLiteral(
+        "2026-07-21 14:33:05,123 [main] INFO  b - second\n"));
+    MemoryLogSource src(oldFile + newFile);
+    src.setSegments(marksAt({oldFile.size()}));
+    const RecordIndex idx = indexSource(src, Encoding::Auto);
+
+    QCOMPARE(idx.records.size(), 2);
+    QCOMPARE(idx.records.at(0).lineCount, quint16(2));
+    QCOMPARE(idx.records.at(0).offset + qint64(idx.records.at(0).length), qint64(oldFile.size()));
+    QCOMPARE(idx.records.at(1).offset, qint64(oldFile.size() + 2));
+    QCOMPARE(idx.records.at(1).priorityEnum(), Priority::Info);
+}
+
+// A live log reaches the join through scanAppendedTail(), resuming from the provisional
+// last record of the old file — so the mark arrives AFTER that record was first indexed.
+// What the two passes produce together must be exactly what one pass over the finished
+// bytes produces (invariant #9: the resume re-reads only that one record).
+void TestIndexer::anAppendedTailAcrossAMarkIndexesExactlyWhatOnePassWould()
+{
+    const QByteArray oldFile =
+        "2026-07-21 14:32:05,123 [main] INFO  a - one\n"
+        "2026-07-21 14:32:06,123 [main] ERROR a - two\n"
+        "    still two";
+    const QByteArray newFile =
+        "    not two\n"
+        "2026-07-21 14:33:05,123 [main] WARN  b - three\n";
+
+    MemoryLogSource src(oldFile);
+    RecordIndex live = indexSource(src);
+    QCOMPARE(live.records.size(), 2);
+
+    src.setData(oldFile + newFile);
+    src.setSegments(marksAt({oldFile.size()}));
+    auto r = PatternCompiler::compile(QString::fromUtf8("%d{%Y-%m-%d %H:%M:%S,%q} [%t] %-5p %c - %m%n"));
+    const Decoder dec = Decoder::detect(src.bytesCopy(0, 64 * 1024), Encoding::Utf8);
+    Indexer indexer(r.value(), dec, QTimeZone::utc());
+    const qint64 resumeAt = live.records.last().offset;
+    live.records.removeLast();
+    live.records += indexer.scanAppendedTail(src, resumeAt, live.loggers, live.threads);
+
+    const RecordIndex once = indexSource(src);
+    QCOMPARE(live.records.size(), once.records.size());
+    QCOMPARE(live.records.size(), 4);
+    for (int i = 0; i < once.records.size(); ++i) {
+        QCOMPARE(live.records.at(i).offset, once.records.at(i).offset);
+        QCOMPARE(live.records.at(i).length, once.records.at(i).length);
+        QCOMPARE(live.records.at(i).lineCount, once.records.at(i).lineCount);
+    }
+}
+
+// The marks are inert when there are none: a source that never rotated indexes exactly
+// as before, which is what keeps a log with no rotation scheme byte-for-byte unchanged.
+void TestIndexer::anIndexWithNoMarksIsUnchanged()
+{
+    const QByteArray log =
+        "2026-07-21 14:32:05,123 [main] ERROR app.core - Exception:\n"
+        "    at foo()\n"
+        "2026-07-21 14:32:06,000 [main] INFO  app.core - recovered";
+    MemoryLogSource marked(log);
+    marked.setSegments({});
+    const RecordIndex a = indexSource(marked);
+    const RecordIndex b = indexOf(log);
+    QCOMPARE(a.records.size(), b.records.size());
+    for (int i = 0; i < a.records.size(); ++i) {
+        QCOMPARE(a.records.at(i).offset, b.records.at(i).offset);
+        QCOMPARE(a.records.at(i).length, b.records.at(i).length);
+    }
 }
 
 QTEST_APPLESS_MAIN(TestIndexer)

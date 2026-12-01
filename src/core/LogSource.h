@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "LogSegment.h"
+
 #include <QByteArrayView>
 #include <QString>
 #include <QtGlobal>
@@ -220,6 +222,22 @@ public:
     // Non-pure on purpose, exactly as wasReplaced() is: only a source that can prove it
     // implements it, and the fakes need no boilerplate to say the obviously-correct "no".
     virtual bool isComplete() const { return false; }
+
+    // Where each FILE after the first begins in this source's byte space — non-empty
+    // only for a log with a rotation scheme that has rotated while open, whose old and
+    // new files are kept one after the other rather than the old one being thrown away
+    // (LogSegment.h, ARCHITECTURE.md §6.2). The Indexer treats each mark as a file start.
+    //
+    // It GROWS IN refreshSize() AND NOWHERE ELSE, which is what lets it carry no lock of
+    // its own: refreshSize() is single-threaded per instance and runs only while the
+    // index worker is parked waiting for a size or has finished (IndexController.h), the
+    // same rule MappedLogSource::remap() already depends on. A mark therefore never
+    // appears inside a window a scan already latched, and a scan snapshots the marks
+    // together with the size it read.
+    //
+    // Non-pure on purpose, the sixth arrival by the route wasReplaced() took: a source
+    // that never continues a rotation has nothing to say, and says it by default.
+    virtual SegmentMarks segments() const { return {}; }
 };
 
 // Whether opening may connect to a remote host (and therefore block and prompt).
