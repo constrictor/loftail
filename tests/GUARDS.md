@@ -56,7 +56,7 @@ runner, and fails by an order of magnitude when the contract goes. The one
 wall-clock check in the tree is `bench_index --selftest`, which is labelled
 `perf`, is DISABLED unless `-DLOFTAIL_PERF_TESTS=ON`, and gates nothing.
 
-## Guarded — 239 rules
+## Guarded — 268 rules
 
 | Rule | CLAUDE.md | Guard |
 | --- | --- | --- |
@@ -401,6 +401,35 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | A serial row is UNESCAPED; only the menu doubles '&' | Serial on the welcome page (L366) | tst_serialdevices::anAmpersandInAnAdapterNameIsNotDoubledInARow |
 | The serial section is shown only while it has a row | Serial on the welcome page (L366) | tst_welcome::theSerialSectionIsThereOnlyWhileADeviceIs |
 | A rebuild while on screen keeps the pick by what the row opens, not by index | Serial on the welcome page (L366) | tst_welcome::aDevicePluggedInAboveTheSelectionLeavesTheSelectionOnItsDevice |
+| A rotation is a `SegmentMark`, never bytes written into the log; a mark ends the line and the record open at it | Rotation continued (L174) | tst_indexer::aRotationMarkEndsTheLineAndTheRecordOpenAtIt |
+| A BOM at a mark is stepped over only when its bytes are the file's own (invariant #8) | Rotation continued (L174) | tst_indexer::aSegmentsOwnByteOrderMarkIsSteppedOver |
+| An appended tail across a mark indexes exactly what one pass would (invariant #9) | Rotation continued (L174) | tst_indexer::anAppendedTailAcrossAMarkIndexesExactlyWhatOnePassWould |
+| With no marks the index is unchanged | Rotation continued (L174) | tst_indexer::anIndexWithNoMarksIsUnchanged |
+| A candidate is believed by its overlap and never by its name | Rotation continued (L174) | tst_rotationrecovery::aFileThatDoesNotHoldWhatWasReadIsNotBelieved |
+| A segment that held nothing is never "recovered" | Rotation continued (L174) | tst_rotationrecovery::aFileThatWasNeverReadHasNothingToRecover |
+| A compressed candidate is expanded here, never on the far end | Rotation continued (L174) | tst_rotationrecovery::aCompressedRotatedFileIsExpandedHere |
+| The expander refuses past its cap, so a prefix is asked for under the cap the recovery used | Rotation continued (L174) | tst_localrotation::aCompressedCopyIsExpandedToBackTheLog |
+| `rotation` is in `LogProfile::operator==`, or `reduce()` makes it silent data loss | Rotation continued (L174) | tst_logsettings::aProfileDiffersWhenAnyOneFieldOfItDoes |
+| An older profile with no `rotation` key reads as None; no schema version moves | Rotation continued (L174) | tst_logsettings::aRotationSchemeRoundTripsAndAnOlderProfileReadsAsNone |
+| The template is trimmed and None stores nothing | Rotation continued (L174) | tst_preferences::theRotationTemplateIsTrimmedAndNoneStoresNothing |
+| None is the old behaviour byte for byte: a rotation reloads | Rotation continued (L174) | tst_rotationcontinued::withNoSchemeARotationStartsTheLogOver |
+| A spooled rotation keeps the old records and recovers what the old file had unread | Rotation continued (L174) | tst_rotationcontinued::aRenamedLogIsContinuedWithWhatItHadUnread |
+| A spooled copy-and-truncate is continued from the copy | Rotation continued (L174) | tst_rotationcontinued::aCopiedAndTruncatedLogIsContinuedFromTheCopy |
+| Every fetch checks the 64 bytes before `consumed`, so a rotation the size missed is caught | Rotation continued (L174) | tst_rotationcontinued::aRotationTheSizeMissedIsCaughtByTheOverlap |
+| A spooled miss is a Gap and never a rescan | Rotation continued (L174) | tst_rotationcontinued::aRotatedFileThatCannotBeFoundLeavesAGapAndKeepsTheHistory |
+| Reload of a continued spooled log starts a fresh generation | Rotation continued (L174) | tst_rotationcontinued::aFreshStartDropsEveryRotation |
+| `siblingReadCommand()`'s exit 3 means no such file, apart from an empty one | Rotation continued (L174) | tst_sshexec::aSiblingReadTellsAMissingFileFromAnEmptyOne |
+| A rotated name reaches the shell only through `shellQuote()` | Rotation continued (L174) | tst_sshexec::aHostileRotatedNameCannotRunAnything |
+| The live transport continues a rotation with what the old file had unread | Rotation continued (L174) | tst_sshlive::aRotationIsContinuedWithWhatTheOldFileHadUnread |
+| The divider is drawn over the first row past a mark and is not geometry | Rotation continued (L174) | tst_remoteopen::aContinuedRotationKeepsTheRecordsAndMarksWhereItJoined |
+| A gap is drawn apart from a continued join | Rotation continued (L174) | tst_remoteopen::aGapIsDrawnApartFromAContinuedJoin |
+| F5 on a log continued across rotations starts it fresh | Rotation continued (L174) | tst_remoteopen::reloadingALogContinuedAcrossRotationsStartsItFresh |
+| A local rotated-out file is copied into the history and let go | Rotation continued (L174) | tst_localrotation::aRenamedLogKeepsItsRecordsAndLetsTheOldFileGo |
+| A local chain is not "vanished" while a rotation is in hand (`nocreate`) | Rotation continued (L174) | tst_localrotation::aLateNewFileIsWaitedForWithoutEmptyingTheTab |
+| A local copy-and-truncate is re-backed from the verified copy | Rotation continued (L174) | tst_localrotation::aCopiedAndTruncatedLogIsBackedByItsCopy |
+| An unrecoverable local truncation rescans and keeps earlier rotations with a Gap | Rotation continued (L174) | tst_localrotation::anUnrecoverableTruncationRescansAndKeepsEarlierRotations |
+| The history is owned by the Document: a re-read keeps it, the reset Reload asks for drops it | Rotation continued (L174) | tst_localrotation::aRereadKeepsTheHistoryAndAResetDropsIt |
+| The writer can roll and delete twice under a chain read through `BufferedLogSource` | Rotation continued (L174) | tst_sharedreadfile::aLogContinuedAcrossTwoRotationsLetsTheWriterRollAndDeleteEachTime |
 
 ## Unguarded — 450 rules
 
