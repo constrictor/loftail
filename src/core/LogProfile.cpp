@@ -46,6 +46,9 @@ constexpr auto kRestartScriptKey = "restartScript";
 // struct default, which is benign, where a bump would make it refuse the whole
 // file and freeze every setting for every log rather than lose one field.
 constexpr auto kSerialProfileKey = "serialProfile";
+// Added the same way, and WRITTEN ONLY WHEN IT IS NOT THE DEFAULT, so every profile
+// stored before the setting existed serializes byte-identically.
+constexpr auto kDateStyleKey     = "dateStyle";
 } // namespace
 
 LogProfile LogProfile::builtIn()
@@ -65,6 +68,8 @@ QJsonObject logProfileToJson(const LogProfile &p)
     o.insert(QLatin1String(kEncodingKey), int(p.format.encoding));
     o.insert(QLatin1String(kSourceZoneKey), p.format.sourceZone.toString());
     o.insert(QLatin1String(kTimeDisplayKey), timeDisplayToString(p.format.timeDisplay));
+    if (p.format.dateStyle != DateStyle::AsInFile)
+        o.insert(QLatin1String(kDateStyleKey), dateStyleToString(p.format.dateStyle));
     o.insert(QLatin1String(kRunStartKey), p.format.runStartPattern);
     o.insert(QLatin1String(kRunStartRegexKey), p.format.runStartIsRegex);
     o.insert(QLatin1String(kRunStartCaseKey), p.format.runStartCaseSensitive);
@@ -89,6 +94,8 @@ LogProfile logProfileFromJson(const QJsonObject &o)
         ZoneChoice::fromString(o.value(QLatin1String(kSourceZoneKey)).toString());
     p.format.timeDisplay =
         timeDisplayFromString(o.value(QLatin1String(kTimeDisplayKey)).toString());
+    p.format.dateStyle =
+        dateStyleFromString(o.value(QLatin1String(kDateStyleKey)).toString());
     p.format.runStartPattern = o.value(QLatin1String(kRunStartKey)).toString();
     p.format.runStartIsRegex = o.value(QLatin1String(kRunStartRegexKey)).toBool();
     p.format.runStartCaseSensitive = o.value(QLatin1String(kRunStartCaseKey)).toBool();

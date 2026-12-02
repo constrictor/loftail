@@ -55,7 +55,7 @@ target_link_libraries(tst_timestampparser PRIVATE
 add_test(NAME tst_timestampparser COMMAND tst_timestampparser)
 
 # M2a — the spine. All link loftail_core only; none needs a QApplication.
-foreach(unit decoder indexer logmodel)
+foreach(unit decoder indexer logmodel localedateformat)
     qt_add_executable(tst_${unit} tst_${unit}.cpp)
     target_link_libraries(tst_${unit} PRIVATE loftail_core Qt6::Test)
     add_test(NAME tst_${unit} COMMAND tst_${unit})

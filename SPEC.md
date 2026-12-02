@@ -386,7 +386,7 @@ Encoding is an explicit setting, offered as a list:
 
 Timestamps are parsed into real points in time, not treated as opaque text — this is what makes time-range filtering (§6) and jump-to-time possible.
 
-Because a log file records no zone information, **how timestamps are read** and **how they are shown** are configured separately. Both belong to an entry in the settings tree, and both can be set there; the display mode additionally has a shortcut of its own.
+Because a log file records no zone information, **how timestamps are read** and **how they are shown** are configured separately. Both belong to an entry in the settings tree, and both can be set there; the display mode and the date format additionally have a shortcut of their own.
 
 - **Source time zone** — how to read the timestamps in the file: **Infer from pattern** *(default)*, Local time, UTC, or a fixed offset. Inference uses the date specifier in the configured pattern, since log4cplus distinguishes local-time and UTC forms. Explicit selection exists because the producing application may have been configured in ways the pattern does not reveal, and because logs are routinely read on a different machine than they were written on.
 
@@ -404,6 +404,17 @@ Because a log file records no zone information, **how timestamps are read** and 
   The three numeric modes render a plain number and involve no time zone at all. They exist for reading elapsed time straight out of the log, without arithmetic. Milliseconds appear only when the file's format actually carries them: a log written without sub-second precision shows whole seconds rather than a fabricated `.000` on every row.
 
   **"Since the previous record" measures what you are looking at.** The gap is to the previous *visible* record, so it composes with everything that decides which records those are: filter to one subsystem and the column reads that subsystem's cadence, pick a run and it reads that run's. Two rows have no interval to state and are left **blank** rather than shown as zero — the first row, which has nothing above it, and a row whose predecessor is a line whose own timestamp did not parse. The figure is signed: log4cplus writes records in the order threads reach the appender rather than the order they stamped, so a row carrying an earlier instant than the one above it reads as a negative gap rather than being hidden.
+
+- **Date format** — which format the three wall-clock modes write a date in: **As written in the file** *(default)* or **System locale**. It sits in the same header submenu, below the modes, and beside them in Preferences as **Dates:**; like the mode it belongs to the *file* and to an entry in the settings tree.
+
+  | Format | Shows |
+  | --- | --- |
+  | **As written in the file** *(default)* | The file's own date format, English month names and all — exactly what a text editor or `grep` shows |
+  | **System locale** | This computer's regional format: its order of day, month and year, its separators, its digits and month names, and its 12- or 24-hour clock — `21.07.2026 14:32:05,123` on a German desktop, `7/21/2026 2:32:05.123 PM` on an American one |
+
+  The locale format is the region's **short date** and **long time**, with two adjustments a log needs: a two-digit year is shown with four, since a log can outlive a century boundary and `21.07.26` is ambiguous in an archive, and the time zone name the long time format would add is left out, since the zone is what the *mode* already says. Milliseconds appear after the seconds, with the region's own decimal separator, exactly when the file's format carries them. The choice has nothing to act on in the three seconds modes, which show a number rather than a date, so it is greyed there and kept as set.
+
+  It changes the **Date column only**. The time-range bound editors (§6) and the start and end times in the Runs pane keep their fixed `yyyy-MM-dd HH:mm:ss`, because a bound editor has to accept typing in whatever it shows and a regional format is not always one that can be typed back unambiguously. Find (§5) searches the column as it is shown.
 
 Time-range filter bounds (§6) are asked for in the terms the column is showing, but only where those terms name an instant: the three wall-clock modes ask for a date and time, the two *seconds* modes ask for a number of seconds, and **"since the previous record" keeps the wall-clock editors** — a gap is an interval between two rows, and a bound is a single instant, so there is no figure on screen that a typed gap could be measured from.
 

@@ -1176,6 +1176,9 @@ void TestPreferences::everyProfileFieldRoundTripsThroughTheEditor()
     p.format.encoding = Encoding::Utf16LE;
     p.format.sourceZone = ZoneChoice{ZoneChoice::Kind::FixedOffset, -5 * 3600};
     p.format.timeDisplay = TimeDisplay::RunSeconds;
+    // Set while the mode is one it has nothing to act on, which greys the combo: greyed
+    // must still mean "kept", or switching back to a date mode loses the choice.
+    p.format.dateStyle = DateStyle::Locale;
     p.format.runStartPattern = QStringLiteral("=== BOOT ===");
     p.format.runStartIsRegex = true;
     p.format.runStartCaseSensitive = true;
@@ -1196,6 +1199,10 @@ void TestPreferences::everyProfileFieldRoundTripsThroughTheEditor()
     QCOMPARE(dlg.findChild<QComboBox *>(QStringLiteral("profileTimeDisplay"))
                  ->currentData().toInt(),
              int(TimeDisplay::RunSeconds));
+    auto *dateStyle = dlg.findChild<QComboBox *>(QStringLiteral("profileDateStyle"));
+    QVERIFY(dateStyle);
+    QCOMPARE(dateStyle->currentData().toInt(), int(DateStyle::Locale));
+    QVERIFY(!dateStyle->isEnabled());
     QCOMPARE(dlg.findChild<QComboBox *>(QStringLiteral("profileWrapMode"))
                  ->currentData().toInt(),
              int(WrapMode::AlwaysOn));

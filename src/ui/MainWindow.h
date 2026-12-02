@@ -380,8 +380,10 @@ private:
     // Apply a mode to the ACTIVE file, routed through applySettings so it persists
     // exactly like a dialog change would.
     void setTimeDisplay(TimeDisplay mode);
-    // Point the checkmark at the active file's mode. The mode is per file, so this
-    // runs on every active-document change as well as on every menu popup.
+    // The same, for which format the wall-clock modes render in (DateStyle).
+    void setDateStyle(DateStyle style);
+    // Point the checkmarks at the active file's mode and date style. Both are per file,
+    // so this runs on every active-document change as well as on every menu popup.
     void updateTimeDisplayActions();
     void refreshRecentFilesMenu();
     void rememberRecentFile(const QString &path);
@@ -849,10 +851,14 @@ private:
     QAction *m_reconnectAction = nullptr;
     QAction *m_reloadAction = nullptr;
     QAction *m_followAction = nullptr; // View ▸ Follow Tail (return-to-bottom, M6)
-    // The timestamp-column header submenu and its five exclusive actions, indexed by
-    // TimeDisplay. Owned by the window (see buildTimeDisplayMenu).
+    // The timestamp-column header submenu and its six exclusive mode actions, indexed by
+    // TimeDisplay, then its two exclusive date-style actions, indexed by DateStyle. Owned
+    // by the window (see buildTimeDisplayMenu). Both arrays are FIXED and indexed by
+    // int(enum): a value added to either enum without growing its array writes past the
+    // end.
     QMenu   *m_timeDisplayMenu = nullptr;
     QAction *m_timeDisplayActions[6] = {};
+    QAction *m_dateStyleActions[2] = {};
     // Column widths, offered on the same header menu (see buildColumnWidthActions).
     QAction *m_fitColumnsAction = nullptr;
     QAction *m_resetColumnWidthsAction = nullptr;

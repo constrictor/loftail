@@ -23,13 +23,15 @@
 
 namespace loftail {
 
-// How the timestamp column renders (SPEC.md §4). Chosen per FILE from the Date
-// column's header context menu, which is the SOLE control: the first three kinds
-// are what the format editor's old "Display time zone" combo used to be, so that
-// combo is gone and this enum replaced FormatSettings::displayZone.
+// How the timestamp column renders (SPEC.md §4). Chosen per FILE, from the Date
+// column's header context menu or from Preferences' "Timestamps:" combo, both of which
+// funnel through MainWindow::applySettings. The first three kinds are what the format
+// editor's old "Display time zone" combo used to be, so that combo is gone and this
+// enum replaced FormatSettings::displayZone.
 //
-// AsWritten/LocalTime/Utc render the file's OWN date format
-// (LogFormat::impliedDateFormat.qtFormat) in a zone derived from the kind.
+// AsWritten/LocalTime/Utc render a wall-clock date in a zone derived from the kind, in
+// the format DateStyle (below) picks: the file's OWN date format
+// (LogFormat::impliedDateFormat.qtFormat) by default.
 // EpochSeconds/RunSeconds/SincePrevious render a plain number and involve no zone at
 // all: Record::timestamp is already UTC epoch ms (invariant #10), so seconds are a
 // subtraction and a divide. Document::displayZone() derives to the source zone
@@ -85,6 +87,35 @@ inline TimeDisplay timeDisplayFromString(const QString &s)
     if (s == QLatin1String("sincePrevious"))
         return TimeDisplay::SincePrevious;
     return TimeDisplay::AsWritten;
+}
+
+// Which FORMAT a wall-clock timestamp mode renders in (SPEC.md §4) — the second half of
+// the column's choice, independent of TimeDisplay, and meaningless for the three seconds
+// modes, which render a number rather than a date.
+//
+// AsInFile renders the file's own date format through QDateTime::toString(), i.e. in the
+// C locale. That is deliberate and must not "improve" into QLocale: the column then reads
+// exactly as the file does, English month names included, which is what a reader comparing
+// the table against `grep` output needs. Locale renders the reader's own locale's date and
+// time format through QLocale, month names and digits included (ARCHITECTURE.md §5.1).
+// Either way it is a rendering choice and nothing else: Record::timestamp is untouched and
+// no conversion is added (invariant #10).
+enum class DateStyle : quint8 {
+    AsInFile = 0,   // the default
+    Locale   = 1,
+};
+
+inline QString dateStyleToString(DateStyle d)
+{
+    return d == DateStyle::Locale ? QStringLiteral("locale") : QStringLiteral("asInFile");
+}
+
+// Anything unrecognized maps to AsInFile — timeDisplayFromString's rule, and for its
+// reason: a value added later costs no schema version, an older binary rendering the
+// column as the file writes it rather than refusing the store.
+inline DateStyle dateStyleFromString(const QString &s)
+{
+    return s == QLatin1String("locale") ? DateStyle::Locale : DateStyle::AsInFile;
 }
 
 } // namespace loftail

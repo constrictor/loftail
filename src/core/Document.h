@@ -147,6 +147,10 @@ public:
     // stored UTC ms on its next repaint and nothing is re-derived.
     void setTimeDisplay(TimeDisplay mode) { m_timeDisplay = mode; recomputeDisplayZone(); }
     TimeDisplay timeDisplay() const { return m_timeDisplay; }
+    // Which format the wall-clock modes render in (TimeDisplay.h). Per FILE, like the
+    // mode beside it; nothing to derive, since it moves no zone and no timestamp.
+    void setDateStyle(DateStyle style) { m_dateStyle = style; }
+    DateStyle dateStyle() const { return m_dateStyle; }
 
     // The compile outcome of the last prepare(). isError() when the pattern was
     // empty or uncompilable — the file opened as plain text (SPEC.md §4); the
@@ -743,6 +747,7 @@ private:
     QTimeZone                  m_sourceZone;
     QTimeZone                  m_displayZone;   // derived; see recomputeDisplayZone()
     TimeDisplay                m_timeDisplay = TimeDisplay::AsWritten;
+    DateStyle                  m_dateStyle = DateStyle::AsInFile;
     CompileError               m_formatError;
     Encoding                   m_requestedEncoding = Encoding::Auto;
 

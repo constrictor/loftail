@@ -101,8 +101,8 @@ struct ZoneChoice
 // LogProfile.h).
 //
 // Note the two editors: Preferences owns all of it — one node of the settings tree
-// holds the whole struct — while `timeDisplay` additionally has the timestamp column's
-// header context menu as a shortcut. Both routes funnel through
+// holds the whole struct — while `timeDisplay` and `dateStyle` additionally have the
+// timestamp column's header context menu as a shortcut. Both routes funnel through
 // MainWindow::applySettings, so persistence is shared.
 //
 // The pattern STRING lives here and in ManualFormatProvider only — nothing
@@ -118,6 +118,13 @@ struct FormatSettings
     // display-zone choice.
     TimeDisplay timeDisplay = TimeDisplay::AsWritten;
 
+    // Which format the wall-clock modes of timeDisplay render in (TimeDisplay.h): the
+    // file's own, or the reader's locale's. A repaint for the same reason timeDisplay is,
+    // and here rather than beside FormatSettings in LogProfile for the same reason too —
+    // applySettings diffs THIS struct to decide what a change costs, so a rendering field
+    // outside it would change nothing on screen until the log was reopened.
+    DateStyle  dateStyle = DateStyle::AsInFile;
+
     // Run splitting (SPEC.md §3a): the run-start regexp that divides the file into
     // app runs. Not part of the log FORMAT (nothing in PatternCompiler reads it), but
     // persisted with the same per-file lifecycle as the format, so it rides in here
@@ -130,6 +137,7 @@ struct FormatSettings
     {
         return pattern == o.pattern && encoding == o.encoding
             && sourceZone == o.sourceZone && timeDisplay == o.timeDisplay
+            && dateStyle == o.dateStyle
             && runStartPattern == o.runStartPattern
             && runStartIsRegex == o.runStartIsRegex
             && runStartCaseSensitive == o.runStartCaseSensitive;
@@ -143,6 +151,7 @@ struct FormatSettings
     {
         return pattern == o.pattern && encoding == o.encoding
             && sourceZone == o.sourceZone && timeDisplay == o.timeDisplay
+            && dateStyle == o.dateStyle
             && (runStartPattern != o.runStartPattern
                 || runStartIsRegex != o.runStartIsRegex
                 || runStartCaseSensitive != o.runStartCaseSensitive);

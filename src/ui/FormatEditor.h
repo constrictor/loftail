@@ -44,10 +44,10 @@ namespace loftail {
 // file is tried with (M18). Two copies would drift, and the one that drifted would be
 // the one the user reached for second.
 //
-// It does NOT edit FormatSettings::timeDisplay — the timestamp column's header context
-// menu is the sole control for that — nor the run-start axis, which belongs to the Run
-// pane. Both are carried through settings() untouched, so a trip through this editor
-// cannot reset a choice made elsewhere.
+// It does NOT edit FormatSettings::timeDisplay or ::dateStyle — LogProfileEditor's
+// Display section and the timestamp column's header context menu own those — nor the
+// run-start axis, which belongs to the Run pane. All are carried through settings()
+// untouched, so a trip through this editor cannot reset a choice made elsewhere.
 //
 // It compiles the pattern via PatternCompiler for immediate feedback: a compile error is
 // shown inline against its offset, and a warning appears when %p or %c is missing
@@ -124,6 +124,7 @@ private:
     // Not edited here; seeded in and handed back out by settings() so a trip through
     // this editor leaves the header menu's and the Run pane's choices alone.
     TimeDisplay   m_timeDisplay = TimeDisplay::AsWritten;
+    DateStyle     m_dateStyle = DateStyle::AsInFile;
     QString       m_runStartPattern;
     bool          m_runStartIsRegex = false;
     bool          m_runStartCaseSensitive = false;

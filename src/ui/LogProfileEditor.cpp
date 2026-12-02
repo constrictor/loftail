@@ -50,6 +50,12 @@ void addTimeDisplayItems(QComboBox *c)
                int(TimeDisplay::SincePrevious));
 }
 
+void addDateStyleItems(QComboBox *c)
+{
+    c->addItem(QObject::tr("As written in the file"), int(DateStyle::AsInFile));
+    c->addItem(QObject::tr("System locale"), int(DateStyle::Locale));
+}
+
 void addWrapItems(QComboBox *c)
 {
     c->addItem(QObject::tr("Off"), int(WrapMode::Off));
@@ -119,6 +125,24 @@ LogProfileEditor::LogProfileEditor(QWidget *parent)
     m_timeDisplay->setObjectName(QStringLiteral("profileTimeDisplay")); // findChild, for tests
     addTimeDisplayItems(m_timeDisplay);
     viewForm->addRow(tr("Timestamps:"), m_timeDisplay);
+
+    m_dateStyle = new QComboBox(viewBox);
+    m_dateStyle->setObjectName(QStringLiteral("profileDateStyle")); // findChild, for tests
+    addDateStyleItems(m_dateStyle);
+    m_dateStyle->setToolTip(tr("The format a date is shown in when timestamps are shown "
+                               "as written, in local time or in UTC: the log file's own, "
+                               "or this computer's regional format."));
+    viewForm->addRow(tr("Dates:"), m_dateStyle);
+    // A seconds mode shows a number rather than a date, so the format has nothing to act
+    // on there — greyed, as the header menu's two entries are, and still saved as set.
+    const auto syncDateStyle = [this]() {
+        const auto mode = static_cast<TimeDisplay>(m_timeDisplay->currentData().toInt());
+        m_dateStyle->setEnabled(mode == TimeDisplay::AsWritten
+                                || mode == TimeDisplay::LocalTime
+                                || mode == TimeDisplay::Utc);
+    };
+    connect(m_timeDisplay, &QComboBox::currentIndexChanged, this, syncDateStyle);
+    syncDateStyle();
 
     m_wrap = new QComboBox(viewBox);
     m_wrap->setObjectName(QStringLiteral("profileWrapMode")); // findChild, for tests
@@ -257,6 +281,7 @@ void LogProfileEditor::setProfile(const LogProfile &p)
     m_runRegex->setChecked(p.format.runStartIsRegex);
     m_runCase->setChecked(p.format.runStartCaseSensitive);
     selectData(m_timeDisplay, int(p.format.timeDisplay));
+    selectData(m_dateStyle, int(p.format.dateStyle));
     selectData(m_wrap, int(p.wrapMode));
     m_configPath->setText(p.configPath);
     m_restartScript->setPlainText(p.restartScript);
@@ -281,6 +306,7 @@ LogProfile LogProfileEditor::profile() const
     p.format.runStartCaseSensitive = m_runCase->isChecked();
     p.format.timeDisplay =
         static_cast<TimeDisplay>(m_timeDisplay->currentData().toInt());
+    p.format.dateStyle = static_cast<DateStyle>(m_dateStyle->currentData().toInt());
     p.wrapMode = static_cast<WrapMode>(m_wrap->currentData().toInt());
     p.configPath = m_configPath->text().trimmed();
     // TRIMMED AT THE ENDS ONLY, and the trim is load-bearing rather than tidy: a stray

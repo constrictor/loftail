@@ -37,6 +37,8 @@ add_library(loftail_core STATIC
     Priority.h
     Encoding.h
     TimeDisplay.h
+    LocaleDateFormat.cpp
+    LocaleDateFormat.h
     Record.h
     Decoder.cpp
     Decoder.h

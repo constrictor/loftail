@@ -30,6 +30,7 @@
 #include "ConfigChangeWatcher.h"
 #include "ConfigView.h"
 #include "CopyHighlightersDialog.h"
+#include "DensityScrollBar.h"
 #include "DocumentView.h"
 #include "Fonts.h"
 #include "Filter.h"
@@ -3100,6 +3101,7 @@ bool MainWindow::openWithSettings(const QString &path, FormatSettings settings,
         }
     }
     doc->setTimeDisplay(settings.timeDisplay);
+    doc->setDateStyle(settings.dateStyle);
 
     // EVERY format is checked against the file, whatever supplied it — a resolved
     // per-log node, a file pattern, the defaults, or --pattern (SPEC.md §4). This is a
@@ -3150,6 +3152,7 @@ bool MainWindow::openWithSettings(const QString &path, FormatSettings settings,
                 return false;
             }
             doc->setTimeDisplay(settings.timeDisplay);
+            doc->setDateStyle(settings.dateStyle);
             persist = true;
             break;
         }
@@ -3385,6 +3388,7 @@ DocumentContext *MainWindow::prepareContext(const SessionDocument &d, QString *e
         return nullptr;
     }
     doc->setTimeDisplay(format.timeDisplay);
+    doc->setDateStyle(format.dateStyle);
 
     auto owned = std::make_unique<DocumentContext>();
     DocumentContext *ctx = owned.get();
@@ -3747,7 +3751,8 @@ void MainWindow::applySettings(const FormatSettings &newSettings)
     const bool patternChanged  = newSettings.pattern != old.pattern;
     const bool encodingChanged = newSettings.encoding != old.encoding;
     const bool sourceChanged   = newSettings.sourceZone != old.sourceZone;
-    const bool displayChanged  = newSettings.timeDisplay != old.timeDisplay;
+    const bool displayChanged  = newSettings.timeDisplay != old.timeDisplay
+                              || newSettings.dateStyle != old.dateStyle;
 
     // A format change re-indexes (or reparses) but does not carry a persisted run
     // selection; the newest run is the default afterwards. A display-mode change
@@ -3800,8 +3805,15 @@ void MainWindow::applySettings(const FormatSettings &newSettings)
     // branch can never lead to a rescan or a reparse.
     if (sourceChanged || displayChanged) {
         doc->setTimeDisplay(newSettings.timeDisplay);
-        for (DocumentView *v : std::as_const(ctx->views))
+        doc->setDateStyle(newSettings.dateStyle);
+        for (DocumentView *v : std::as_const(ctx->views)) {
             v->logView()->viewport()->update();
+            // The Date cell's TEXT moved, and the bar's find lane matched the query
+            // against the text as it was: a mark scanned off the old rendering points at
+            // a row the search would not land on now, or misses one it would.
+            if (DensityScrollBar *bar = v->logView()->densityBar())
+                bar->invalidateFind();
+        }
         // Run labels and the two panes' time-range editors all render in the display
         // zone, so they go stale with it if left alone. A highlight rule's time axis
         // holds wall clock exactly as a filter's does — leaving its digits alone would
@@ -4463,8 +4475,10 @@ void MainWindow::rebuildDocument(DocumentContext *ctx, KeepFormat keep)
         ManualFormatProvider provider(ctx->settings.pattern);
         ok = doc->reformat(provider, ctx->settings.encoding,
                            ctx->settings.sourceZone.toZone());
-        if (ok)
+        if (ok) {
             doc->setTimeDisplay(ctx->settings.timeDisplay);
+            doc->setDateStyle(ctx->settings.dateStyle);
+        }
     }
     if (ctx->digestModel)
         ctx->digestModel->endFilterReset();
@@ -5462,6 +5476,35 @@ void MainWindow::buildTimeDisplayMenu()
         connect(a, &QAction::triggered, this, [this, mode]() { setTimeDisplay(mode); });
     }
     m_timeDisplayActions[int(TimeDisplay::AsWritten)]->setChecked(true);
+
+    // The FORMAT the wall-clock modes render in, a second exclusive group in the same
+    // submenu rather than a submenu of its own: it qualifies the first three entries
+    // above, and a reader choosing "Local Time" is looking right at it. Built from a
+    // table for the same translation reason as kItems.
+    m_timeDisplayMenu->addSeparator();
+    auto *styleGroup = new QActionGroup(this);
+    struct StyleItem
+    {
+        DateStyle style;
+        const char *text;
+        const char *name;
+    };
+    static constexpr StyleItem kStyles[] = {
+        { DateStyle::AsInFile, QT_TR_NOOP("Dates as in the &File"),
+          "dateStyleAsInFileAction" },
+        { DateStyle::Locale,   QT_TR_NOOP("Dates in the System L&ocale"),
+          "dateStyleLocaleAction" },
+    };
+    for (const StyleItem &item : kStyles) {
+        QAction *a = m_timeDisplayMenu->addAction(tr(item.text));
+        a->setObjectName(QLatin1String(item.name));
+        a->setCheckable(true);
+        styleGroup->addAction(a);
+        m_dateStyleActions[int(item.style)] = a;
+        const DateStyle style = item.style;
+        connect(a, &QAction::triggered, this, [this, style]() { setDateStyle(style); });
+    }
+    m_dateStyleActions[int(DateStyle::AsInFile)]->setChecked(true);
 }
 
 void MainWindow::setTimeDisplay(TimeDisplay mode)
@@ -5476,6 +5519,16 @@ void MainWindow::setTimeDisplay(TimeDisplay mode)
     applySettings(s);
 }
 
+void MainWindow::setDateStyle(DateStyle style)
+{
+    DocumentContext *ctx = activeContext();
+    if (!ctx || ctx->settings.dateStyle == style)
+        return;
+    FormatSettings s = ctx->settings;
+    s.dateStyle = style;
+    applySettings(s);
+}
+
 void MainWindow::updateTimeDisplayActions()
 {
     if (!m_timeDisplayMenu)
@@ -5486,6 +5539,17 @@ void MainWindow::updateTimeDisplayActions()
     const TimeDisplay mode = ctx ? ctx->settings.timeDisplay : TimeDisplay::AsWritten;
     if (QAction *a = m_timeDisplayActions[int(mode)])
         a->setChecked(true);
+    const DateStyle style = ctx ? ctx->settings.dateStyle : DateStyle::AsInFile;
+    if (QAction *a = m_dateStyleActions[int(style)])
+        a->setChecked(true);
+    // A seconds mode renders a number, not a date, so the style has nothing to act on
+    // there. Greyed rather than hidden, so the submenu does not change shape under the
+    // reader; these carry no shortcut, so a disabled action swallows nothing.
+    const bool rendersDate = mode == TimeDisplay::AsWritten || mode == TimeDisplay::LocalTime
+                          || mode == TimeDisplay::Utc;
+    for (QAction *a : m_dateStyleActions)
+        if (a)
+            a->setEnabled(rendersDate);
 }
 
 // The two width commands on the column header menu (SPEC.md §5). Window-owned actions

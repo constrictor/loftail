@@ -17,6 +17,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <QtTest>
+#include <QScopeGuard>
 
 #include <QTemporaryFile>
 
@@ -57,6 +58,7 @@ private slots:
     // text depends on more than its own Record, so each mode gets its own case.
     void timeDisplayAsWrittenMatchesFile();
     void timeDisplayUtcAndLocal();
+    void aLocaleDateStyleRendersInTheLocalesFormat();
     void timeDisplayEpochSecondsWithAndWithoutMillis();
     void timeDisplayRunSecondsWithoutRunPattern();
     void timeDisplayRunSecondsRebasesPerRun();
@@ -225,6 +227,55 @@ void TestLogModel::timeDisplayUtcAndLocal()
 
     // Storage never moved through any of that (invariant #10).
     QCOMPARE(doc.index().records.at(0).timestamp, stored);
+}
+
+// DateStyle::Locale (SPEC.md §4): the wall-clock modes render in the reader's locale, the
+// seconds modes are untouched, and AsInFile is byte-for-byte what the file says. The
+// locale is set as the DEFAULT, which is what QLocale() — and so LogModel — reads, and
+// before the model is built, since the model takes its locale once.
+void TestLogModel::aLocaleDateStyleRendersInTheLocalesFormat()
+{
+    QTemporaryFile file;
+    QVERIFY(writeLog(file, "2026-07-21 14:32:05,123 [main] INFO  app - a\n"));
+    QTemporaryFile noMs;
+    QVERIFY(writeLog(noMs, "2026-07-21 14:32:05 [main] INFO  app - a\n"));
+
+    const QLocale previous;
+    QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
+    const auto restore = qScopeGuard([&previous]() { QLocale::setDefault(previous); });
+
+    Document doc;
+    QVERIFY2(doc.open(file.fileName(), QString::fromLatin1(kMsPattern),
+                      Encoding::Utf8, QTimeZone(2 * 3600)),
+             qPrintable(doc.lastError()));
+    LogModel model(&doc);
+    auto cell = [&]() { return model.data(model.index(0, 0)).toString(); };
+
+    doc.setDateStyle(DateStyle::Locale);
+    doc.setTimeDisplay(TimeDisplay::AsWritten);
+    QCOMPARE(cell(), QStringLiteral("21.07.2026 14:32:05,123"));
+    doc.setTimeDisplay(TimeDisplay::Utc);
+    QCOMPARE(cell(), QStringLiteral("21.07.2026 12:32:05,123"));
+
+    // A number is not a date: the style has nothing to act on.
+    doc.setTimeDisplay(TimeDisplay::EpochSeconds);
+    QCOMPARE(cell(), QString::number(doc.index().records.at(0).timestamp / 1000) + u'.'
+                         + QStringLiteral("123"));
+
+    // As in the file is the file, in the C locale, whatever the reader's is.
+    doc.setTimeDisplay(TimeDisplay::Utc);
+    doc.setDateStyle(DateStyle::AsInFile);
+    QCOMPARE(cell(), QStringLiteral("2026-07-21 12:32:05,123"));
+
+    // No milliseconds in the file, none invented.
+    Document plain;
+    QVERIFY2(plain.open(noMs.fileName(), QString::fromLatin1(kNoMsPattern),
+                        Encoding::Utf8, QTimeZone::utc()),
+             qPrintable(plain.lastError()));
+    LogModel plainModel(&plain);
+    plain.setDateStyle(DateStyle::Locale);
+    QCOMPARE(plainModel.data(plainModel.index(0, 0)).toString(),
+             QStringLiteral("21.07.2026 14:32:05"));
 }
 
 void TestLogModel::timeDisplayEpochSecondsWithAndWithoutMillis()

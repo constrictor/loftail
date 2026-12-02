@@ -78,6 +78,7 @@ private:
     QCheckBox    *m_runRegex = nullptr;
     QCheckBox    *m_runCase = nullptr;
     QComboBox    *m_timeDisplay = nullptr;
+    QComboBox    *m_dateStyle = nullptr;
     QComboBox    *m_wrap = nullptr;
     QLineEdit    *m_configPath = nullptr;
     QPlainTextEdit *m_restartScript = nullptr;
