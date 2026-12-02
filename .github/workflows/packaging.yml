@@ -1163,6 +1163,19 @@ jobs:
             $failed = [regex]::Matches(($listing -join "`n"), 'Test\s+#\d+:\s+(\S+)') |
                         ForEach-Object { $_.Groups[1].Value }
             foreach ($t in $failed) {
+              # A suite registered with a report of its own (tests/CMakeLists.txt) left
+              # the account of ctest's OWN run, which is the one that failed: read it
+              # before any rerun, since a rerun of an intermittent failure passes.
+              $own = Get-ChildItem -Path build -Recurse -File -Filter "$t.report.txt" |
+                       Select-Object -First 1
+              if ($own) {
+                Write-Host "$t : the report ctest's own run wrote"
+                $lines = Get-Content $own.FullName
+                $lines | Where-Object { $_ -match '^(FAIL!|XPASS|QFATAL|QCRITICAL|   Loc:|   Actual|   Expected|Totals:)' } |
+                  ForEach-Object { Write-Host "    $_" }
+                Write-Host "    --- last lines ---"
+                $lines | Select-Object -Last 20 | ForEach-Object { Write-Host "    $_" }
+              }
               # Not build\tests\: on Windows Qt's finalizer puts executables in the
               # build root so they sit beside the Qt DLLs, unlike the Linux layout.
               # Search rather than assume either.

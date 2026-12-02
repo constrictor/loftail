@@ -388,7 +388,16 @@ set_tests_properties(tst_configsyntax PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=of
 # would actually show up on.
 qt_add_executable(tst_configeditor tst_configeditor.cpp)
 target_link_libraries(tst_configeditor PRIVATE loftail_ui Qt6::Test Qt6::Widgets)
-add_test(NAME tst_configeditor COMMAND tst_configeditor)
+if(WIN32)
+    # On Windows a test's output never reaches ctest, and this suite fails there only
+    # in ctest's own run: every rerun after the failure passes, so a report taken from
+    # a rerun names nothing. The run ctest makes writes one of its own as well, and the
+    # Windows CI step prints it. Several -o loggers are allowed; stdout is unchanged.
+    add_test(NAME tst_configeditor COMMAND tst_configeditor
+        -o "$<TARGET_FILE_DIR:tst_configeditor>/tst_configeditor.report.txt,txt" -o -,txt)
+else()
+    add_test(NAME tst_configeditor COMMAND tst_configeditor)
+endif()
 set_tests_properties(tst_configeditor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # M11 — the spooled source: the committed-size clamp that stands in for a lock
