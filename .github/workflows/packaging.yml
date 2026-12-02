@@ -1169,6 +1169,18 @@ jobs:
               $exe = (Get-ChildItem -Path build -Recurse -File -Filter "$t.exe" |
                         Select-Object -First 1).FullName
               if (-not $exe) { Write-Host "$t : binary not found under build\, skipped"; continue }
+              # The WHOLE binary first, as ctest ran it: a failure that needs the cases
+              # before it in the same process (order, accumulated load, a handle an
+              # earlier case left open) passes every function run alone, and the
+              # per-function loop below then reports "ok" for all of them.
+              $whole = "qtest-$t.txt"
+              if (Test-Path $whole) { Remove-Item $whole }
+              & $exe -o "$whole,txt" *> $null
+              Write-Host ("{0} (all cases, one process) -> exit {1}" -f $t, $LASTEXITCODE)
+              if (Test-Path $whole) {
+                Get-Content $whole | Where-Object { $_ -match '^(FAIL!|XPASS|QFATAL|QCRITICAL|   Loc:|   Actual|   Expected|Totals:)' } |
+                  ForEach-Object { Write-Host "    $_" }
+              }
               foreach ($line in (& $exe -functions)) {
                 $fn = $line.Trim().TrimEnd('()')
                 if (-not $fn) { continue }
