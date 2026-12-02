@@ -1172,16 +1172,19 @@ jobs:
               foreach ($line in (& $exe -functions)) {
                 $fn = $line.Trim().TrimEnd('()')
                 if (-not $fn) { continue }
-                & $exe $fn *> $null
-                $status = if ($LASTEXITCODE -eq 0) { "ok" } else { "EXIT $LASTEXITCODE" }
+                # Whatever the test prints is not reaching ctest on Windows, so ask
+                # QtTest for a FILE and read that back: it names the assertion and the
+                # line, which is the thing actually worth having. Taken from THIS run
+                # and never from a second one: an intermittent failure is gone by the
+                # rerun, which then reports a PASS under an EXIT 1 and names nothing.
+                $report = "qtest-$t-$fn.txt"
+                if (Test-Path $report) { Remove-Item $report }
+                & $exe $fn -o "$report,txt" *> $null
+                $rc = $LASTEXITCODE
+                $status = if ($rc -eq 0) { "ok" } else { "EXIT $rc" }
                 Write-Host ("{0}::{1} -> {2}" -f $t, $fn, $status)
-                if ($LASTEXITCODE -ne 0) {
-                  # Whatever the test prints is not reaching ctest on Windows, so
-                  # ask QtTest for a FILE and read that back: it names the assertion
-                  # and the line, which is the thing actually worth having.
-                  $report = "qtest-$t-$fn.txt"
-                  & $exe $fn -o "$report,txt" *> $null
-                  if (Test-Path $report) { Get-Content $report | ForEach-Object { Write-Host "    $_" } }
+                if ($rc -ne 0 -and (Test-Path $report)) {
+                  Get-Content $report | ForEach-Object { Write-Host "    $_" }
                 }
               }
             }

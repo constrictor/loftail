@@ -242,9 +242,14 @@ private slots:
         QCOMPARE(messageOf(doc, model, 3), QStringLiteral("d"));
     }
 
-#if defined(LOFTAIL_HAVE_ARCHIVE)
+    // Declared in every build and SKIPPED without libarchive, never compiled out:
+    // tests/GUARDS.md names it, and guards_index fails a built binary that does not
+    // report a case the index names.
     void aCompressedCopyIsExpandedToBackTheLog()
     {
+#if !defined(LOFTAIL_HAVE_ARCHIVE)
+        QSKIP("libarchive is not built in, so a compressed rotated copy cannot be expanded");
+#else
         const QString path = freshLog();
         setRotationTemplate(path, QStringLiteral("{name}.1"));
         const QByteArray first = rec(1, "alpha");
@@ -261,8 +266,8 @@ private slots:
         QVERIFY(tickUntil(live, [&] { return model.rowCount() == 3; }));
         QCOMPARE(messageOf(doc, model, 1), QStringLiteral("beta"));
         QCOMPARE(doc.source()->segments().size(), 1);
-    }
 #endif
+    }
 
     // NOTHING TO RECOVER FROM: the truncation is reported as one and rescanned — but of the
     // history and the new file, so an EARLIER rotation survives it, with a gap where this
