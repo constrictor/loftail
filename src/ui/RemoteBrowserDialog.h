@@ -45,7 +45,9 @@ struct DiscoveredDevice;
 // Three ways to name the machine, one list to choose from: the devices every remote type is
 // finding on the network RIGHT NOW (browsing starts when the dialog opens and stops when it
 // closes), the hosts saved by address, and — beside the list — an address typed outright, which
-// opens the host form to settle the rest. The filter narrows all of them at once.
+// opens the host form to settle the rest. The filter narrows all of them at once. Beside the
+// typed address sits a picker of the remote types (or Custom): the host form opens already filled
+// from the type chosen there, as though its own Settings from had been used.
 //
 // A DISCOVERED DEVICE IS OPENED BY REFERENCE: what comes back is a `discover://Type/id/path`
 // address naming the type and the device's own id, never the address it was found at, so the
@@ -53,8 +55,9 @@ struct DiscoveredDevice;
 // rather than as an address, MainWindow::openRemoteBookmark()'s contract, so its poll cadence,
 // tail-start and compression apply.
 //
-// Activation is itemActivated, never itemDoubleClicked — one signal is both the double-click and
-// Return, the welcome page's rule — and every control has an object name.
+// A click SELECTS a row and a double-click or Return OPENS it. Never itemActivated: a style may
+// emit that on a single click (Breeze under Plasma's default), which closed the dialog on the click
+// meant to choose a row. Return is taken by hand in eventFilter(). Every control has an object name.
 //
 // THE FILTER DRIVES THE LIST FROM THE KEYBOARD: every edit selects the first result, Up and
 // Down step through the results without the focus leaving the field, and Return opens the
@@ -86,6 +89,7 @@ public:
 
 private:
     void reloadSources();
+    void reloadDirectTypes();
     void startBrowsing();
     void stopBrowsing();
     void onFound(const DiscoveredDevice &device);
@@ -121,6 +125,7 @@ private:
     QTreeWidget *m_tree = nullptr;
     QComboBox   *m_log = nullptr;
     QLineEdit   *m_direct = nullptr;
+    QComboBox   *m_directType = nullptr;   // Custom, or the remote type the host form starts from
     QPushButton *m_directButton = nullptr;
     QPushButton *m_openButton = nullptr;
 

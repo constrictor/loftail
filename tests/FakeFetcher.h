@@ -19,6 +19,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QFile>
 #include <QHash>
 #include <QMutex>
@@ -193,8 +194,36 @@ public:
         m_status.committedSize = m_written;
         m_status.totalSize = m_written;
         m_status.baseOffset = 0;
+        m_status.segmentSpoolStart = 0;
+        m_status.segments.clear();
         m_status.generation = next; // bumped LAST, after its bytes are on disk
     }
+
+    // A rotation CONTINUED rather than started over — what a fetcher does for a log with a
+    // rotation scheme (SPEC.md §3). `unread` is what the old file still had past where it was
+    // read to, appended as old-file bytes; then the mark, published under the same lock as and
+    // BEFORE the first byte of `fresh`, exactly the ordering a real fetcher promises. Same
+    // generation throughout: nothing already indexed moves. `gap` marks a join that could not
+    // be verified.
+    void rotateContinued(const QByteArray &unread, const QByteArray &fresh, bool gap = false)
+    {
+        writeToCurrent(unread);
+        QMutexLocker lock(&m_mutex);
+        m_status.committedSize = m_written;
+        SegmentMark mark;
+        mark.start = m_written;
+        mark.whenMs = QDateTime::currentMSecsSinceEpoch();
+        mark.kind = gap ? SegmentMark::Kind::Gap : SegmentMark::Kind::Continued;
+        m_status.segments.append(mark);
+        m_status.segmentSpoolStart = m_written;
+        m_status.baseOffset = 0;
+        lock.unlock();
+        append(fresh);
+    }
+
+    // Reload's fresh start, as a fetcher answers it: a new generation from the current file.
+    void requestFresh() { ++m_freshCount; }
+    int freshCount() const { return m_freshCount; }
 
     // A rotation on a SLOW LINK: the generation is bumped and its spool file created,
     // but nothing has been fetched into it yet. The state a real fetcher passes through
@@ -383,6 +412,7 @@ private:
     std::atomic<int> m_startCount{0};
     std::atomic<int> m_stopCount{0};
     std::atomic<int> m_pokeCount{0};
+    std::atomic<int> m_freshCount{0};
 };
 
 // The SourceFetcher the registry owns; all behavior lives in the shared FakeRemote.
@@ -400,6 +430,7 @@ public:
     FetchStatus status() const override { return m_remote->status(); }
     QString spoolPath(quint64 generation) const override { return m_remote->spoolPath(generation); }
     void pokeNow() override { m_remote->poke(); }
+    void requestFreshGeneration() override { m_remote->requestFresh(); }
 
 private:
     std::shared_ptr<FakeRemote> m_remote;

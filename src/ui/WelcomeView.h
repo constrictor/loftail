@@ -73,7 +73,14 @@ public:
         QString tooltip;  // the whole address, which is what makes shortening safe
         QString address;  // recent rows: the log to open
         QString hostName; // remote rows: which saved host
-        QString path;     // remote rows: the log on it; empty => it has none remembered
+        QString path;     // remote and serial rows: the log on it; empty => none remembered
+        QString deviceId; // serial rows: the device's stable id (stableIdFor())
+
+        bool operator==(const Entry &o) const
+        {
+            return label == o.label && tooltip == o.tooltip && address == o.address
+                && hostName == o.hostName && path == o.path && deviceId == o.deviceId;
+        }
     };
 
     explicit WelcomeView(QWidget *parent = nullptr);
@@ -88,6 +95,14 @@ public:
     // a landing page is dead space that explains nothing twice.
     void setRemotesVisible(bool on);
 
+    // The serial devices PLUGGED IN, a row per remembered log on each (SPEC.md §3). The
+    // section is shown only while there is a row to show — the user's ruling — so an
+    // empty list hides it rather than drawing a "nothing here" message, and a build with
+    // no serial support never calls this at all. Unlike the two lists above this one is
+    // REFRESHED WHILE ON SCREEN, from a timer in MainWindow; the change guard is the
+    // caller's, so every call here is a real change.
+    void setSerial(const QVector<Entry> &entries);
+
     // The "these logs could not be reopened" sentence a session restore may leave
     // behind (SPEC.md §10). Empty hides the strip.
     void setMessage(const QString &text);
@@ -100,6 +115,9 @@ signals:
     void browseRequested();     // the Open Log... button
     void openRemoteRequested(); // the Open Remote... button
     void clearRecentRequested();
+    // An empty `path` is a device with no remembered log, and asks for the form.
+    void serialActivated(const QString &deviceId, const QString &path);
+    void serialSettingsRequested(); // the Serial Settings... button
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -108,11 +126,13 @@ protected:
 private:
     void activateRecent(QListWidgetItem *item);
     void activateRemote(QListWidgetItem *item);
+    void activateSerial(QListWidgetItem *item);
     // One section: its action button in a column on the LEFT, its heading and its list on
-    // the right, with the list bounded in height. Returns the row for the caller to add.
+    // the right, with the list a fixed `rows` rows tall. Returns the row for the caller
+    // to add.
     static QLayout *buildSection(QWidget *parent, const QString &heading,
                                  QPushButton *action, QPushButton *listAction,
-                                 QListWidget *list);
+                                 QListWidget *list, int rows);
     static QLabel *makeEmptyLabel(QListWidget *list, const QString &text,
                                   const QString &objectName);
     void applyThemeColours();
@@ -128,6 +148,9 @@ private:
     QWidget     *m_remoteSection = nullptr;
     QListWidget *m_remotes = nullptr;
     QLabel      *m_remotesEmpty = nullptr;
+
+    QWidget     *m_serialSection = nullptr;
+    QListWidget *m_serial = nullptr;
 };
 
 } // namespace loftail

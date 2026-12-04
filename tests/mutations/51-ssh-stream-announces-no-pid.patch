@@ -1,0 +1,40 @@
+# loftail — a desktop viewer for log4cplus logs.
+# Copyright (C) 2026 Valentyn Pavliuchenko
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https:#www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# RULE (CLAUDE.md, "Closing a stream's channel does not end its `tail`"):
+#   The streaming read announces its PID (`echo $$; exec tail …`), so that a stream
+#   given up on mid-file can be ended by name before its channel is closed.
+#
+# GUARD: tst_sshexec::theStreamAnnouncesThePidOfItsOwnTailAndKillEndsIt
+#
+# SILENT WHEN BROKEN: on OpenSSH nothing changes at all — closing the channel ends the
+# `tail` there anyway. On Dropbear every abandoned stream is a `tail` left asleep on the
+# device for the life of the connection, one per stall probe (bugs.md 61). The live half
+# is tst_sshlive::anAbandonedStreamLeavesNoTailBehind, which only the harness's Dropbear
+# server can make go red and which this runner cannot reach, being gated on a server.
+
+diff --git a/src/core/SshExecCommands.cpp b/src/core/SshExecCommands.cpp
+--- a/src/core/SshExecCommands.cpp
++++ b/src/core/SshExecCommands.cpp
+@@ -148,5 +148,5 @@ QString streamReadCommand(const QString &path, qint64 offset)
+     // ONE arg() call with two arguments, for readCommand()'s reason — chaining rescans
+     // the string it has already substituted the path into, so a path containing a literal
+     // %1 has that token replaced by whatever the next call passes.
+-    return QStringLiteral("echo $$; exec tail -c +%1 %2")
++    return QStringLiteral("exec tail -c +%1 %2")
+         .arg(QString::number(from), shellQuote(path));

@@ -26,6 +26,8 @@
 #include <thread>
 
 #include "BufferedLogSource.h"
+#include "ChainedLogSource.h"
+#include "RotationFetchOptions.h"
 #include "SharedReadFile.h"
 
 using namespace loftail;
@@ -64,6 +66,7 @@ private slots:
     void aBufferedSourceHoldsTheFileTheSameWay();
     void twoThreadsReadingOneHandleEachGetTheirOwnOffset();
     void twoThreadsReadingOneSourceEachGetTheirOwnBytes();
+    void aLogContinuedAcrossTwoRotationsLetsTheWriterRollAndDeleteEachTime();
 
 private:
     QTemporaryDir m_dir;
@@ -334,6 +337,37 @@ void TestSharedReadFile::twoThreadsReadingOneSourceEachGetTheirOwnBytes()
         qWarning("first mismatch: got %s, wanted %s",
                  firstWrongGot.constData(), firstWrongWant.constData());
     QCOMPARE(wrong.load(), 0);
+}
+
+// A LOG CONTINUED ACROSS ITS ROTATIONS (ChainedLogSource) holds each rotated-out file only
+// while it drains and is copied into the history, and then lets it go. On Windows a handle
+// still on the file makes a delete "pending", the name lingers, and a writer's NEXT roll onto
+// that name fails — so the second rotation here is the assertion, and it is the one place the
+// claim is asked of BufferedLogSource, the source Windows reads through.
+void TestSharedReadFile::aLogContinuedAcrossTwoRotationsLetsTheWriterRollAndDeleteEachTime()
+{
+    QStandardPaths::setTestModeEnabled(true); // the history is a cache file; not the user's
+    const QString rolled = m_dir.filePath(QStringLiteral("app.log.1"));
+    setRotationTemplate(m_path, QStringLiteral("{name}.1"));
+    auto history = std::make_shared<RotationHistory>(m_path);
+    QVERIFY(history->isValid());
+    ChainedLogSource chain(m_path, history, BufferedLogSource::open(m_path));
+    QCOMPARE(chain.size(), 10);
+
+    QByteArray expected = QByteArrayLiteral("0123456789");
+    const QByteArray contents[] = {QByteArrayLiteral("second"), QByteArrayLiteral("third!!")};
+    for (int round = 0; round < 2; ++round) {
+        QVERIFY2(QFile::rename(m_path, rolled), "the writer could not roll the log");
+        QVERIFY(writeWhole(m_path, contents[round]));
+        expected += contents[round];
+        QTRY_VERIFY_WITH_TIMEOUT((chain.refreshSize(), chain.segments().size() == round + 1),
+                                 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(chain.refreshSize(), qint64(expected.size()), 5000);
+        QVERIFY2(QFile::remove(rolled), "the writer could not delete the rolled log");
+        QVERIFY2(!QFile::exists(rolled), "the rolled log's name lingers after its delete");
+    }
+    QCOMPARE(chain.bytesCopy(0, chain.size()), expected);
+    clearRotationTemplates();
 }
 
 QTEST_MAIN(TestSharedReadFile)

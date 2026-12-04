@@ -45,7 +45,13 @@ public:
     bool isRandomAccess() const override { return true; }
     quint64 identity() const override { return 1; }
     bool wasTruncated() const override { return false; }
+    loftail::SegmentMarks segments() const override { return m_marks; }
+
+    // Rotation marks for the joined-file cases (LogSegment.h). Tests only.
+    void setSegments(loftail::SegmentMarks marks) { m_marks = std::move(marks); }
+    void setData(QByteArray data) { m_data = std::move(data); }
 
 private:
     QByteArray m_data;
+    loftail::SegmentMarks m_marks;
 };

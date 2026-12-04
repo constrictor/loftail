@@ -455,7 +455,7 @@ jobs:
             || { echo "::error::libssh2 was not detected; there is nothing to test here"; exit 1; }
           cmake --build build-ssh --target tst_sshlive
 
-      - name: Run tst_sshlive against three containerised sshd servers
+      - name: Run tst_sshlive against seven containerised sshd servers
         # Ubuntu runners have a docker daemon already; the client half (ssh, ssh-keygen)
         # is what tst_sshlive sets its fixtures up with and is installed above.
         run: packaging/test-ssh/run-ssh-tests.sh --build build-ssh --logs ssh-test-logs
@@ -1163,25 +1163,53 @@ jobs:
             $failed = [regex]::Matches(($listing -join "`n"), 'Test\s+#\d+:\s+(\S+)') |
                         ForEach-Object { $_.Groups[1].Value }
             foreach ($t in $failed) {
+              # A suite registered with a report of its own (tests/CMakeLists.txt) left
+              # the account of ctest's OWN run, which is the one that failed: read it
+              # before any rerun, since a rerun of an intermittent failure passes.
+              $own = Get-ChildItem -Path build -Recurse -File -Filter "$t.report.txt" |
+                       Select-Object -First 1
+              if ($own) {
+                Write-Host "$t : the report ctest's own run wrote"
+                $lines = Get-Content $own.FullName
+                $lines | Where-Object { $_ -match '^(FAIL!|XPASS|QFATAL|QCRITICAL|   Loc:|   Actual|   Expected|Totals:)' } |
+                  ForEach-Object { Write-Host "    $_" }
+                Write-Host "    --- last lines ---"
+                $lines | Select-Object -Last 20 | ForEach-Object { Write-Host "    $_" }
+              }
               # Not build\tests\: on Windows Qt's finalizer puts executables in the
               # build root so they sit beside the Qt DLLs, unlike the Linux layout.
               # Search rather than assume either.
               $exe = (Get-ChildItem -Path build -Recurse -File -Filter "$t.exe" |
                         Select-Object -First 1).FullName
               if (-not $exe) { Write-Host "$t : binary not found under build\, skipped"; continue }
+              # The WHOLE binary first, as ctest ran it: a failure that needs the cases
+              # before it in the same process (order, accumulated load, a handle an
+              # earlier case left open) passes every function run alone, and the
+              # per-function loop below then reports "ok" for all of them.
+              $whole = "qtest-$t.txt"
+              if (Test-Path $whole) { Remove-Item $whole }
+              & $exe -o "$whole,txt" *> $null
+              Write-Host ("{0} (all cases, one process) -> exit {1}" -f $t, $LASTEXITCODE)
+              if (Test-Path $whole) {
+                Get-Content $whole | Where-Object { $_ -match '^(FAIL!|XPASS|QFATAL|QCRITICAL|   Loc:|   Actual|   Expected|Totals:)' } |
+                  ForEach-Object { Write-Host "    $_" }
+              }
               foreach ($line in (& $exe -functions)) {
                 $fn = $line.Trim().TrimEnd('()')
                 if (-not $fn) { continue }
-                & $exe $fn *> $null
-                $status = if ($LASTEXITCODE -eq 0) { "ok" } else { "EXIT $LASTEXITCODE" }
+                # Whatever the test prints is not reaching ctest on Windows, so ask
+                # QtTest for a FILE and read that back: it names the assertion and the
+                # line, which is the thing actually worth having. Taken from THIS run
+                # and never from a second one: an intermittent failure is gone by the
+                # rerun, which then reports a PASS under an EXIT 1 and names nothing.
+                $report = "qtest-$t-$fn.txt"
+                if (Test-Path $report) { Remove-Item $report }
+                & $exe $fn -o "$report,txt" *> $null
+                $rc = $LASTEXITCODE
+                $status = if ($rc -eq 0) { "ok" } else { "EXIT $rc" }
                 Write-Host ("{0}::{1} -> {2}" -f $t, $fn, $status)
-                if ($LASTEXITCODE -ne 0) {
-                  # Whatever the test prints is not reaching ctest on Windows, so
-                  # ask QtTest for a FILE and read that back: it names the assertion
-                  # and the line, which is the thing actually worth having.
-                  $report = "qtest-$t-$fn.txt"
-                  & $exe $fn -o "$report,txt" *> $null
-                  if (Test-Path $report) { Get-Content $report | ForEach-Object { Write-Host "    $_" } }
+                if ($rc -ne 0 -and (Test-Path $report)) {
+                  Get-Content $report | ForEach-Object { Write-Host "    $_" }
                 }
               }
             }

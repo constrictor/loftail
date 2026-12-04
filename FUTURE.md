@@ -95,11 +95,13 @@ Both work over SSH and neither is offered on a serial device yet. The restart sc
 
 **Already accommodated:** `ExecChannel`'s framing takes a `keepStdErr` flag precisely so the restart script can ask for what every other command discards, and `framedCommand()` already carries arbitrary shell source.
 
-## A serial device list on the welcome page
+## ~~A serial device list on the welcome page~~ — shipped
 
 `File ▸ Serial` lists what is plugged in, freshly each time it is opened. The welcome page does not, and the difference is deliberate rather than an omission: that page renders the two lists the menus already keep, and a live hardware poll is a different kind of thing.
 
 **Already accommodated, and the obligation it creates is named:** `refreshRemoteHostsMenu()`'s **one enumeration, two renderings** shape is what this would follow. But a surface that is on screen *continuously* cannot be built on `aboutToShow`, so it would need a timer **with a change guard** — compare the enumerated list against the last and return early when equal, `updateTabTitles()`'s rule — or it allocates a `QAction` per device per tick for the life of the window.
+
+**Shipped**, and the accommodation held exactly: one enumeration (`serialEntriesFor()`, now shared by the menu and the page), a two-second timer, and a change guard comparing the rows against the last ones shown. What the entry did not say is *when* the timer may run — only while the welcome page is the page shown, since it is the first timer in the window that runs with nothing open — and that the remembered logs must come from the cached `m_serialDevices` rather than a `serial.json` parse per tick. The section appears only while a device is plugged in. See `SPEC.md` §3 and `ARCHITECTURE.md` §12.2.
 
 ## One fetcher per device, serving several logs
 

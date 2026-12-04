@@ -272,4 +272,20 @@ QString Decoder::decodeLine(QByteArrayView content) const
     return text;
 }
 
+QByteArray Decoder::bomBytes() const
+{
+    switch (m_resolved) {
+    case Encoding::Utf8:
+        return QByteArray("\xEF\xBB\xBF", 3);
+    case Encoding::Utf16LE:
+        return QByteArray("\xFF\xFE", 2);
+    case Encoding::Utf16BE:
+        return QByteArray("\xFE\xFF", 2);
+    case Encoding::Auto:
+    case Encoding::System:
+        break;
+    }
+    return {};
+}
+
 } // namespace loftail

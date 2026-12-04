@@ -50,6 +50,14 @@
 #   nosize    Ubuntu, no `stat`, no `ls`         a log past the `wc` ceiling, which used to
 #                                                be reported as a missing file and waited
 #                                                for for ever.
+#   dropbear  Alpine, Dropbear, no sftp-server   the commonest server the exec fallback is
+#                                                actually met on. It does not end a session
+#                                                channel's process when the client closes the
+#                                                channel, so every stream loftail gave up on
+#                                                mid-file left a `tail` running on the far
+#                                                end for the life of the connection
+#                                                (bugs.md 61) — invisible on OpenSSH, which
+#                                                closes the pipe.
 #
 # The stock server also gets a 64 KB tmpfs at /tiny, which is where a config write is made
 # to fail on the FILESYSTEM rather than on the link — the third of the three.
@@ -73,7 +81,7 @@ Usage: run-ssh-tests.sh [--build DIR] [--keep] [--port-base N]
 
   --build DIR     build directory holding tests/tst_sshlive (default: build)
   --keep          leave the containers and the scratch home behind for poking at
-  --port-base N   first of the six loopback ports to publish on (default: 2200)
+  --port-base N   first of the seven loopback ports to publish on (default: 2200)
   --logs DIR      copy each run's output and each server's sshd log here before
                   tearing the containers down (CI uploads this)
 
@@ -141,9 +149,10 @@ busybox_port=$((port_base + 3))
 blackhole_port=$((port_base + 4))
 badkey_port=$((port_base + 5))
 nosize_port=$((port_base + 6))
+dropbear_port=$((port_base + 7))
 
 containers=(loftail-sshd-sftp loftail-sshd-nosftp loftail-sshd-busybox
-    loftail-sshd-blackhole loftail-sshd-badkey loftail-sshd-nosize)
+    loftail-sshd-blackhole loftail-sshd-badkey loftail-sshd-nosize loftail-sshd-dropbear)
 scratch=$(mktemp -d)
 failed=0
 
@@ -249,6 +258,7 @@ fi
 echo "==> Building images"
 "$docker" build -t loftail-sshd-ubuntu:test -f "$here/Dockerfile.ubuntu" "$here"
 "$docker" build -t loftail-sshd-busybox:test -f "$here/Dockerfile.busybox" "$here"
+"$docker" build -t loftail-sshd-dropbear:test -f "$here/Dockerfile.dropbear" "$here"
 
 # $1 name, $2 image, $3 port, $4 sftp, $5 stat, $6 password. Beyond those, per-server
 # shaping is passed in the environment through the four variables named below, which the
@@ -362,6 +372,11 @@ echo "    loftail-sshd-badkey now refuses this client's key, as it must"
 server_ls=no \
     start_server loftail-sshd-nosize loftail-sshd-ubuntu:test "$nosize_port" no no
 
+# Dropbear rather than OpenSSH: the sftp/stat arguments mean nothing to its entrypoint,
+# which has no sftp-server to leave out. Its readiness probe is the ordinary login, made
+# with the OpenSSH client — which is the point: the daemon is the subject, not the client.
+start_server loftail-sshd-dropbear loftail-sshd-dropbear:test "$dropbear_port" no yes
+
 # --- the runs -----------------------------------------------------------------------
 
 # A QSKIP is a pass as far as an exit code is concerned, and every case in this file is
@@ -435,6 +450,8 @@ blackhole_url="ssh://loftail@127.0.0.1:$blackhole_port/tmp/loftail-test.log"
 nosftp_url="ssh://loftail@127.0.0.1:$nosftp_port/tmp/loftail-test.log"
 nosftp_exec_url="ssh://loftail@127.0.0.1:$nosftp_port/tmp/loftail-exec.log"
 busybox_url="ssh://loftail@127.0.0.1:$busybox_port/tmp/loftail-test.log"
+dropbear_url="ssh://loftail@127.0.0.1:$dropbear_port/tmp/loftail-test.log"
+dropbear_exec_url="ssh://loftail@127.0.0.1:$dropbear_port/tmp/loftail-exec.log"
 
 # Run A — everything, against the ordinary server, with the exec host named so that
 # theExecStreamServesAForwardWalkFromOneChannel() (which needs BOTH: an SFTP main host
@@ -457,6 +474,7 @@ require_ran "$last_log" \
     connectsAndReadsTheRemoteFile \
     followsAppendsFromTheRealServer \
     detectsRealRotation \
+    aRotationIsContinuedWithWhatTheOldFileHadUnread \
     reportsAnUnreachableHostClearly \
     aFirstConnectAsksAboutTheHostKeyAndRemembersIt \
     aRejectedHostKeySendsNoCredential \
@@ -467,6 +485,7 @@ require_ran "$last_log" \
     aMissingRemoteLogSaysItIsMissingRatherThanUnreadable \
     theExecFallbackTellsMissingFromDenied \
     theExecStreamServesAForwardWalkFromOneChannel \
+    anAbandonedStreamLeavesNoTailBehind \
     sequentialReadsLandWhereTheyAskedWithNoSeekBetweenThem \
     aConfigFileIsReadAndWrittenWholeOverSftp \
     writingAConfigKeepsItsPermissions \
@@ -491,6 +510,7 @@ exec_cases=(
     connectsAndReadsTheRemoteFile
     followsAppendsFromTheRealServer
     detectsRealRotation
+    aRotationIsContinuedWithWhatTheOldFileHadUnread
     theExecFallbackWritesTheSameBytes
     aRestartScriptRunsOnTheFarEndAndKeepsItsStderr
     aRestartScriptRunsOnAnExecOnlyConnect
@@ -506,14 +526,34 @@ busybox_cases=(
     connectsAndReadsTheRemoteFile
     followsAppendsFromTheRealServer
     detectsRealRotation
+    aRotationIsContinuedWithWhatTheOldFileHadUnread
     theExecFallbackSizesWithoutStat
 )
 run_case busybox "$busybox_url" "" "${busybox_cases[@]}"
 require_ran "$last_log" "${busybox_cases[@]}" || failed=1
+
+# Run D — Dropbear, the daemon most embedded images ship and so the one this transport is
+# most often met on. The exec cases again, as the log's own transport, plus the two that
+# drive the stream directly: anAbandonedStreamLeavesNoTailBehind() is the one that FAILS
+# here and nowhere else when an abandoned stream is merely closed — OpenSSH ends the
+# process on a channel close and Dropbear does not (bugs.md 61) — so it must PASS here, and
+# this run is where it means the most.
+dropbear_cases=(
+    connectsAndReadsTheRemoteFile
+    followsAppendsFromTheRealServer
+    detectsRealRotation
+    aRotationIsContinuedWithWhatTheOldFileHadUnread
+    theExecFallbackWritesTheSameBytes
+    theExecStreamServesAForwardWalkFromOneChannel
+    anAbandonedStreamLeavesNoTailBehind
+    aRestartScriptRunsOnTheFarEndAndKeepsItsStderr
+)
+run_case dropbear "$dropbear_url" "$dropbear_exec_url" "${dropbear_cases[@]}"
+require_ran "$last_log" "${dropbear_cases[@]}" || failed=1
 
 echo
 if [ "$failed" -ne 0 ]; then
     echo "FAILED — see the output above."
     exit 1
 fi
-echo "All six servers passed."
+echo "All seven servers passed."

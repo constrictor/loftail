@@ -1,0 +1,42 @@
+# loftail — a desktop viewer for log4cplus logs.
+# Copyright (C) 2026 Valentyn Pavliuchenko
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https:#www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# RULE (CLAUDE.md, the continuous-rotation milestone paragraph):
+#   `LogProfile::operator==` gained a clause for `rotation`, or the Rotation
+#   setting is silent DATA LOSS rather than a missing feature.
+#
+# GUARD: tst_logsettings::aProfileDiffersWhenAnyOneFieldOfItDoes
+#
+# SILENT WHEN BROKEN: `LogFileSettings::reduce()` deletes a per-log record that
+# compares equal to what the log inherits, so a Rotation template set on one log
+# alone is dropped on the next write and the log goes back to clearing itself at
+# every rotation, with nothing on screen to say why.
+
+diff --git a/src/core/LogProfile.h b/src/core/LogProfile.h
+index 96781bc..36a39d3 100644
+--- a/src/core/LogProfile.h
++++ b/src/core/LogProfile.h
+@@ -123,7 +123,7 @@ struct LogProfile
+     {
+         return format == o.format && wrapMode == o.wrapMode && configPath == o.configPath
+             && restartScript == o.restartScript && serialProfile == o.serialProfile
+-            && rotation == o.rotation;
++            ;
+     }
+     bool operator!=(const LogProfile &o) const { return !(*this == o); }
+ };

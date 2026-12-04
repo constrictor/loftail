@@ -37,6 +37,7 @@
 #include "ManualFormatProvider.h"
 #include "PathTrouble.h"
 #include "RemoteLocation.h"
+#include "RotationFetchOptions.h"
 #include "ExecSizeProbe.h"
 #include "SshExecCommands.h"
 #include "SshFetcher.h"
@@ -329,6 +330,7 @@ private slots:
     void connectsAndReadsTheRemoteFile();
     void followsAppendsFromTheRealServer();
     void detectsRealRotation();
+    void aRotationIsContinuedWithWhatTheOldFileHadUnread();
     void reportsAnUnreachableHostClearly();
 
     // THE FIRST-EVER CONNECT (§6.3, §6.3.2). Everything else in this file connects with
@@ -361,6 +363,12 @@ private slots:
     // one. Everything above execRead() is identical either way, so what this pins is the
     // one thing that is not — the stream's own state machine.
     void theExecStreamServesAForwardWalkFromOneChannel();
+
+    // bugs.md 61: a stream given up on mid-file must leave NO `tail` behind on the far end,
+    // and giving it up must not cost the session timeout. Against the exec host, whatever
+    // sshd it runs — but it exists for Dropbear, which does not end a session channel's
+    // process when the client closes the channel, and the harness runs it there.
+    void anAbandonedStreamLeavesNoTailBehind();
 
     // The seek elision in SshSession::readAt(). Only a real server executes any of it —
     // the subject is libssh2's own read cursor, so there is nothing to fake.
@@ -992,6 +1000,139 @@ void TestSshLive::theExecStreamServesAForwardWalkFromOneChannel()
     session.close();
 }
 
+namespace {
+// How many processes on the far end are a `tail` reading `path` — counted off /proc
+// rather than through `ps`, whose options and column layout differ between procps and
+// busybox and which is exactly the kind of tool a stripped-down image leaves out. A
+// command line is matched on its START, so the shell running this count, whose own
+// command line names `tail` and the path too, never counts itself.
+QString tailCountCommand(const QString &path)
+{
+    return QStringLiteral(
+               "n=0; for c in /proc/[0-9]*/cmdline; do "
+               "a=$( { tr '\\000' ' ' < \"$c\"; } 2>/dev/null) || continue; "
+               "case \"$a\" in \"tail \"*%1*) n=$((n+1));; esac; done; echo $n")
+        .arg(path);
+}
+} // namespace
+
+void TestSshLive::anAbandonedStreamLeavesNoTailBehind()
+{
+    // WHAT THIS IS FOR (bugs.md 61). The exec transport keeps one `tail -c +N` streaming
+    // and drops it when a read asks for an offset it cannot serve. Dropping it used to be
+    // a channel close and nothing else, on the stated belief that the server would close
+    // the process's pipe and `tail` would die of SIGPIPE. OpenSSH does. DROPBEAR DOES NOT:
+    // it will not close a session channel until the process behind it has exited, and a
+    // `tail` blocked writing into a full channel window never exits. So every abandoned
+    // stream was a remote process sleeping for the life of the connection — one per stall
+    // probe, every thirty seconds, on an idle log — and every abandonment waited out the
+    // whole session timeout in libssh2_channel_wait_closed() first.
+    //
+    // ASSERTED WHILE THE SESSION IS STILL OPEN, which is the whole of the claim: when the
+    // connection ends the daemon goes and takes its children with it, so counting after
+    // close() would pass against the bug.
+    RemoteLocation where;
+    const QString url = shapedUrl("LOFTAIL_TEST_SSH_EXEC_URL", &where);
+    if (url.isEmpty()) {
+        QSKIP("Set LOFTAIL_TEST_SSH_EXEC_URL=ssh://user@host/tmp/disposable.log, where the "
+              "host's sshd has NO working sftp-server, to exercise the exec transport's "
+              "streaming read. Nothing else reaches it.");
+    }
+    // A path of its own, so that a count is about this case's streams and no other's.
+    where.path += QStringLiteral(".abandon");
+
+    // FAR bigger than what a stream can park on the far end: libssh2's channel window
+    // (2 MB by default) plus a pipe buffer. Smaller, and an abandoned `tail` simply
+    // finishes writing into the slack and exits — on any server — so the case would pass
+    // against the bug. Derived from the fetch chunk rather than written down.
+    const qint64 span = 8 * kSshFetchChunkBytes;
+    QByteArray content;
+    content.reserve(qsizetype(span));
+    for (int i = 0; content.size() < span; ++i) {
+        content += "2026-07-21 00:00:01,000 [t0] INFO  logger.a - abandoned stream line "
+            + QByteArray::number(i).rightJustified(8, '0') + "\n";
+    }
+    QVERIFY2(writeRemoteAt(where, content), "could not write the fixture on the exec host");
+
+    const auto tailsLeft = [&] {
+        QProcess ssh;
+        ssh.start(QStringLiteral("ssh"), sshArgsFor(where, tailCountCommand(where.path)));
+        if (!ssh.waitForFinished(30000))
+            return -1;
+        bool ok = false;
+        const int n = ssh.readAllStandardOutput().trimmed().toInt(&ok);
+        return ok ? n : -1;
+    };
+    QCOMPARE(tailsLeft(), 0);
+
+    SshSession session;
+    QString error;
+    QVERIFY2(session.connectTo(where, nullptr, 30000, &error), qPrintable(error));
+    QCOMPARE(session.mode(), SshSession::Mode::Exec);
+    QVERIFY2(session.openFile(&error), qPrintable(error));
+
+    const auto readAt = [&](qint64 off, qint64 len,
+                            SshSession::ReadPattern pattern = SshSession::ReadPattern::Sequential) {
+        QByteArray buffer(int(len), '\0');
+        const qint64 got = session.readAt(off, buffer.data(), len, &error, pattern);
+        buffer.resize(int(qMax<qint64>(0, got)));
+        return buffer;
+    };
+
+    // THE SHAPE THAT LEAKED: SshFetcher's stall probe reads the head of the log, then the
+    // next read is somewhere else. With the probe served out of a stream, that stream was
+    // `tail -c +1` over a file far longer than the window, and the jump abandoned it.
+    // Timed, because a wait_closed() that waits for a process that never exits is the
+    // session timeout (30 s here) on every abandonment, and that stall is the other half
+    // of the defect.
+    QElapsedTimer clock;
+    clock.start();
+    QCOMPARE(readAt(0, 4096), content.left(4096));
+    QCOMPARE(readAt(3 * kSshFetchChunkBytes, 4096),
+             content.mid(int(3 * kSshFetchChunkBytes), 4096));
+    // A STREAM ABANDONED MID-PASS, which no routing of isolated reads can avoid: a
+    // rotation, a reopen or a tab closed during a catch-up all leave one behind. The read
+    // above may have started one; this jump gives it up wherever it stood.
+    QCOMPARE(readAt(kSshFetchChunkBytes, 4096), content.mid(int(kSshFetchChunkBytes), 4096));
+    QCOMPARE(readAt(5 * kSshFetchChunkBytes, 4096),
+             content.mid(int(5 * kSshFetchChunkBytes), 4096));
+    QVERIFY2(clock.elapsed() < 10000,
+             qPrintable(QStringLiteral("four reads took %1 ms — an abandoned stream is "
+                                       "waiting out the session timeout")
+                            .arg(clock.elapsed())));
+
+    // At most the ONE stream the last read may have left standing, which is the design:
+    // an idle stream costs one blocked remote process per open log. Not two, not four.
+    const int standing = tailsLeft();
+    QVERIFY2(standing >= 0, "could not count processes on the exec host");
+    QVERIFY2(standing <= 1,
+             qPrintable(QStringLiteral("%1 `tail` processes are still running on the far "
+                                       "end with the session open — abandoned streams are "
+                                       "not being ended")
+                            .arg(standing)));
+
+    // AN ISOLATED READ — the fetcher's stall probe, which is what actually leaked — runs
+    // a bounded command that ends by itself and leaves the standing stream alone: no new
+    // process, and the stream still serves the very next forward read.
+    QCOMPARE(readAt(0, 4096, SshSession::ReadPattern::Isolated), content.left(4096));
+    QCOMPARE(readAt(content.size() - 10, 4096, SshSession::ReadPattern::Isolated),
+             content.right(10));
+    QCOMPARE(tailsLeft(), standing);
+    QCOMPARE(readAt(5 * kSshFetchChunkBytes + 4096, 4096),
+             content.mid(int(5 * kSshFetchChunkBytes + 4096), 4096));
+
+    // And closing the file ends that one too, with the connection still up.
+    clock.restart();
+    session.closeFile();
+    QVERIFY2(clock.elapsed() < 10000, "closing the file waited out the session timeout");
+    QVERIFY2(waitFor([&] { return tailsLeft() == 0; }, 10000),
+             "closing the file left its stream's `tail` running on the far end");
+    QVERIFY(session.isConnected());
+
+    session.close();
+    remoteShellAt(where, QStringLiteral("rm -f %1").arg(shellQuote(where.path)));
+}
+
 void TestSshLive::sequentialReadsLandWhereTheyAskedWithNoSeekBetweenThem()
 {
     // readAt() issues libssh2_sftp_seek64() only when libssh2's cursor is not already at
@@ -1398,6 +1539,57 @@ void TestSshLive::detectsRealRotation()
              "the rotation was never detected");
 
     remoteShell(QStringLiteral("rm -f %1.1").arg(m_remotePath));
+}
+
+// A ROTATION CONTINUED rather than re-read (SPEC.md §3), against a real server: the line
+// written to the log just before it was renamed is read back — through the still-open handle
+// over SFTP, through the rotated name over the exec fallback — and the new file is joined on
+// below it, in the same generation, with nothing already indexed re-read. Named for every run,
+// because the two transports reach the old file by entirely different routes.
+void TestSshLive::aRotationIsContinuedWithWhatTheOldFileHadUnread()
+{
+    const QString pattern = QStringLiteral("%d{%Y-%m-%d %H:%M:%S,%q} [%t] %-5p %c - %m%n");
+    QVERIFY(writeRemote("2026-07-21 00:00:01,000 [t0] INFO  logger.old - before\n"));
+    setRotationTemplate(m_url, QStringLiteral("{name}.1"));
+
+    Document doc;
+    QVERIFY(doc.open(m_url, pattern, Encoding::Utf8, QTimeZone::utc()));
+    LogModel model(&doc);
+    LiveController live(&doc, &model);
+    wireResume(live, doc, model, pattern);
+    live.start();
+    QVERIFY2(waitFor([&] {
+                 live.checkNow();
+                 return model.rowCount() == 1;
+             },
+                      kFetchWaitMs),
+             "the first record never arrived");
+
+    int rescans = 0;
+    int continued = 0;
+    connect(&live, &LiveController::rescanned, &live, [&] { ++rescans; });
+    connect(&live, &LiveController::rotationContinued, &live, [&] { ++continued; });
+
+    // Written and rotated away in ONE remote command, so no poll can land between the two:
+    // the middle line exists only in the old file by the time loftail looks.
+    QVERIFY(remoteShell(QStringLiteral(
+        "printf '%s\\n' '2026-07-21 00:00:02,000 [t0] WARN  logger.old - unread' >> %1 && "
+        "mv %1 %1.1 && "
+        "printf '%s\\n' '2026-07-21 00:00:05,000 [t9] ERROR logger.new - after' > %1")
+                                .arg(m_remotePath)));
+
+    const bool joined = waitFor([&] {
+        live.checkNow();
+        return continued > 0 && model.rowCount() == 3;
+    }, kFetchWaitMs);
+    remoteShell(QStringLiteral("rm -f %1.1").arg(m_remotePath));
+    clearRotationTemplates();
+    QVERIFY2(joined, qPrintable(QStringLiteral("rows %1, continued %2, rescans %3")
+                                    .arg(model.rowCount()).arg(continued).arg(rescans)));
+    QCOMPARE(rescans, 0);
+    QCOMPARE(doc.source()->segments().size(), 1);
+    QCOMPARE(doc.source()->segments().first().kind, SegmentMark::Kind::Continued);
+    QVERIFY(doc.index().loggers.names().contains(QStringLiteral("logger.new")));
 }
 
 void TestSshLive::reportsAnUnreachableHostClearly()

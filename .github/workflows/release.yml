@@ -68,6 +68,11 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
+      # There is no checkout (below), and `gh release create` finds its repository from
+      # the git remote of the working directory unless told: without this it fails with
+      # "not a git repository". `gh api` is unaffected only because every call spells
+      # the repository out in its path.
+      GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ inputs.run_id }}
       TAG: ${{ inputs.tag }}
     steps:
@@ -131,8 +136,41 @@ jobs:
           # Provenance is the API's guarantee, not a check of ours: these are by
           # definition the files run $RUN_ID uploaded. What is verified below is that
           # they are all here and that they know which run they came from.
-          gh run download "$RUN_ID" -D artifacts
-          find artifacts -type f | sort
+          #
+          # Only the packages, by name. The run also uploads CI reports beside them — the
+          # coverage HTML, the clang-tidy log and the live-test logs — and everything
+          # downloaded here is attached to the release below, so without the pattern a
+          # release would carry hundreds of report files, several of them `index.html`,
+          # which GitHub refuses as duplicate asset names AFTER the tag has been made.
+          # Every package is named loftail-* or loftail_* and no report is.
+          #
+          # Fetched through the API one artifact at a time, NOT with `gh run download`:
+          # packaging.yml uploads each package with `archive: false`, so the artifact IS
+          # the file rather than a zip holding it, and `gh run download` unzips whatever
+          # it fetches and fails on the AppImage with "not a valid zip file". The
+          # endpoint below answers with the stored bytes either way, and for an
+          # `archive: false` upload the artifact's name is the file's own name.
+          mkdir -p artifacts
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name | startswith("loftail")) | "\(.id) \(.name)"' \
+            > packages.txt
+          cat packages.txt
+          while read -r id name; do
+            # </dev/null: the loop's own stdin is packages.txt, which nothing in it may read.
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" </dev/null > "artifacts/$name"
+            # A package uploaded WITHOUT archive: false would arrive here as a zip
+            # wrapping it, under its own name. None of the package formats but the
+            # Windows .zip starts with a zip's "PK" signature, so that is caught here
+            # rather than shipped as a .deb or .dmg that will not open.
+            case "$name" in
+              *.zip) ;;
+              *) if [ "$(head -c 2 "artifacts/$name" | tr -d '\0')" = "PK" ]; then
+                   echo "::error::$name arrived as a zip archive; upload it with archive: false"
+                   exit 1
+                 fi ;;
+            esac
+          done < packages.txt
+          ls -l artifacts
 
       - name: Check the release is complete
         run: |
@@ -148,6 +186,24 @@ jobs:
           [ "$appimages" -eq 1 ] || { echo "::error::expected 1 AppImage, found $appimages"; exit 1; }
           [ "$zips" -eq 1 ] || { echo "::error::expected 1 Windows zip, found $zips"; exit 1; }
           [ "$debs" -ge 1 ] || { echo "::error::expected at least one .deb, found none"; exit 1; }
+
+      # linuxdeploy deliberately leaves the system graphics, X and font libraries out of
+      # the AppImage (its excludelist: libEGL, libGLX, libOpenGL, libX11, libxcb,
+      # libfontconfig, libfreetype, libharfbuzz, …) because every desktop has them and
+      # a bundled copy would fight the host's drivers. A bare runner does NOT have them
+      # all — the build job gets them through libgl1-mesa-dev, this one installed
+      # nothing, and the AppImage failed to start on libEGL.so.1. So install what a
+      # user's machine already has, which is the environment the check is meant to
+      # stand for. The list is every library the build's own linuxdeploy log reports
+      # as "Skipping deployment of blacklisted library", by package.
+      - name: Install the host libraries an AppImage expects of a desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libglx0 libglvnd0 libopengl0 \
+            libx11-6 libx11-xcb1 libxcb1 libice6 libsm6 \
+            libfontconfig1 libfreetype6 libharfbuzz0b libexpat1 \
+            libgmp10 libgpg-error0 libcom-err2 libuuid1 zlib1g
 
       - name: Check the artifacts say which run and which release they are
         env:

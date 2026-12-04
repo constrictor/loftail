@@ -64,6 +64,7 @@ private slots:
     void aProfileDiffersWhenAnyOneFieldOfItDoes();
     void aRestartScriptRoundTripsThroughJsonIncludingItsNewlines();
     void aProfileStoredBeforeRestartScriptsExistedReadsAsNotConfigured();
+    void aRotationSchemeRoundTripsAndAnOlderProfileReadsAsNone();
     void everyTimestampDisplayModeRoundTripsUnderItsOwnSpelling();
     void theDateStyleRoundTripsAndTheDefaultWritesNothing();
 };
@@ -672,6 +673,7 @@ void TestLogSettings::aProfileDiffersWhenAnyOneFieldOfItDoes()
     QVERIFY(differsFrom(
         [](LogProfile &p) { p.restartScript = QStringLiteral("systemctl restart app"); }));
     QVERIFY(differsFrom([](LogProfile &p) { p.serialProfile = QStringLiteral("MyBoard"); }));
+    QVERIFY(differsFrom([](LogProfile &p) { p.rotation = QStringLiteral("{name}.1"); }));
 
     // And the other direction, so the comparison cannot be satisfied by always
     // answering "different": two profiles built the same way are equal, which is what
@@ -750,6 +752,24 @@ void TestLogSettings::aProfileStoredBeforeRestartScriptsExistedReadsAsNotConfigu
     const LogProfile back = logProfileFromJson(old);
     QVERIFY(back.restartScript.isEmpty());
     QCOMPARE(back, LogProfile::builtIn());
+}
+
+// The Rotation setting is an added key with no schema bump, exactly as the restart
+// script was: a profile written before it existed has no key and reads as None — what
+// every log did then — and a template survives the round trip verbatim, % codes and all.
+void TestLogSettings::aRotationSchemeRoundTripsAndAnOlderProfileReadsAsNone()
+{
+    LogProfile p = LogProfile::builtIn();
+    p.rotation = QStringLiteral("../archive/{stem}.%Y-%m-%d{ext}");
+    const LogProfile back = logProfileFromJson(logProfileToJson(p));
+    QCOMPARE(back.rotation, p.rotation);
+    QCOMPARE(back, p);
+
+    QJsonObject old = logProfileToJson(LogProfile::builtIn());
+    old.remove(QStringLiteral("rotation"));
+    const LogProfile none = logProfileFromJson(old);
+    QVERIFY(none.rotation.isEmpty());
+    QCOMPARE(none, LogProfile::builtIn());
 }
 
 QTEST_APPLESS_MAIN(TestLogSettings)

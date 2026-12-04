@@ -122,6 +122,7 @@ private slots:
     void saveSaysUpdateWhenTheNameAlreadyNamesAType();
     void theDiscoveryFieldsFollowTheKindOfDiscovery();
     void testDiscoveryShowsWhatTheFormWouldFind();
+    void theDiscoveryResultsTakeTheHeightLeftBelowTheForm();
     void theHostsPageIsTheHostFormWithNothingToOpen();
 };
 
@@ -291,6 +292,31 @@ void TestRemoteParameters::testDiscoveryShowsWhatTheFormWouldFind()
     QVERIFY(store.types().isEmpty());
 }
 
+// The results list is the one thing on the types page with no natural height, so every pixel
+// the dialog grows by goes to it — not to an empty band under the "Try it" box. A RELATION
+// rather than a pixel count: Fusion and Breeze disagree about every term in the form above.
+void TestRemoteParameters::theDiscoveryResultsTakeTheHeightLeftBelowTheForm()
+{
+    HostBookmarkStore store = freshStore();
+    RemoteParametersDialog dialog(&store);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    auto *results = child<QListWidget>(dialog, "remoteTypeTestResults");
+    QWidget *testBox = results->parentWidget();
+    QWidget *page = testBox->parentWidget();
+    QVERIFY(results->isVisible());
+
+    const int listBefore = results->height();
+    const int gapBefore = page->height() - testBox->geometry().bottom();
+    const int pageBefore = page->height();
+
+    constexpr int kGrow = 200;
+    dialog.resize(dialog.width(), dialog.height() + kGrow);
+    QTRY_COMPARE(page->height(), pageBefore + kGrow);
+    QCOMPARE(results->height(), listBefore + kGrow);
+    QCOMPARE(page->height() - testBox->geometry().bottom(), gapBefore);
+}
+
 void TestRemoteParameters::theHostsPageIsTheHostFormWithNothingToOpen()
 {
     HostBookmarkStore store = freshStore();
@@ -302,6 +328,19 @@ void TestRemoteParameters::theHostsPageIsTheHostFormWithNothingToOpen()
     QVERIFY(form->isVisible());
     // Manage mode: Save and Remove, no Open.
     QVERIFY(!form->findChild<QDialogButtonBox *>()->isVisible());
+    // Nor Settings from: a one-shot copy, which among a saved host's fields reads as a link.
+    // The control is the open form, which keeps it (tst_remotebrowser drives it there).
+    auto *from = form->findChild<QComboBox *>(QStringLiteral("remoteSettingsFrom"));
+    QVERIFY(from);
+    QVERIFY(!from->isVisible());
+    const QList<QLabel *> labels = form->findChildren<QLabel *>();
+    for (QLabel *label : labels) {
+        if (label->buddy() == from)
+            QVERIFY2(!label->isVisible(), "the label stayed behind with no field beside it");
+    }
+    OpenRemoteDialog openForm(&store);
+    openForm.show();
+    QVERIFY(openForm.findChild<QComboBox *>(QStringLiteral("remoteSettingsFrom"))->isVisible());
     form->findChild<QLineEdit *>(QStringLiteral("remoteHostField"))->setText(QStringLiteral("web7"));
     form->findChild<QPushButton *>(QStringLiteral("remoteSaveButton"))->click();
     QCOMPARE(store.all().size(), 1);

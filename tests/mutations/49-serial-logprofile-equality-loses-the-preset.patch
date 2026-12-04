@@ -30,15 +30,15 @@
 # say so.
 
 diff --git a/src/core/LogProfile.h b/src/core/LogProfile.h
-index d1cb070..8d33a57 100644
+index 96781bc..7546ab4 100644
 --- a/src/core/LogProfile.h
 +++ b/src/core/LogProfile.h
-@@ -109,7 +109,7 @@ struct LogProfile
+@@ -122,7 +122,7 @@ struct LogProfile
      bool operator==(const LogProfile &o) const
      {
          return format == o.format && wrapMode == o.wrapMode && configPath == o.configPath
--            && restartScript == o.restartScript && serialProfile == o.serialProfile;
-+            && restartScript == o.restartScript;
+-            && restartScript == o.restartScript && serialProfile == o.serialProfile
++            && restartScript == o.restartScript
+             && rotation == o.rotation;
      }
      bool operator!=(const LogProfile &o) const { return !(*this == o); }
- };

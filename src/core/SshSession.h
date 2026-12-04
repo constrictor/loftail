@@ -24,6 +24,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 #include <memory>
@@ -331,6 +332,24 @@ public:
     // discovered, and which the size check afterwards is there to catch.
     bool writeFileAt(const QString &path, const QByteArray &bytes, QString *error);
 
+    // --- Reading the file a log was rotated to (SPEC.md §3) ---------------------
+    //
+    // A log under a rotation scheme has an older self at another path — `app.log.1`, or a
+    // dated name — and the bytes the fetcher had not read yet when the rename happened are
+    // there. These two read such a path ONCE, beside the open log; like readFileAt() they
+    // touch neither `location`, the open handle nor the size ladder.
+
+    // Bytes [offset, offset + length) of `path`, fewer at its end. A file that is not
+    // there is a success with `existed` false, so the caller can go on to the next
+    // candidate; an empty answer from a file that IS there is a verified empty range.
+    bool readRangeAt(const QString &path, qint64 offset, qint64 length, QByteArray *out,
+                     bool *existed, QString *error);
+
+    // The names in `dir`, `.` and `..` excluded. A folder that is not there is a success
+    // with `existed` false — a template naming an `olddir` nobody has made yet finds
+    // nothing, which is not a broken link.
+    bool listDir(const QString &dir, QStringList *names, bool *existed, QString *error);
+
     // --- Running the user's restart script (SPEC.md §4) -----------------------
 
     // Run `command` on a plain exec channel, streaming stdout and stderr SEPARATELY to
@@ -357,10 +376,22 @@ public:
                    const std::function<void(const QByteArray &bytes, bool isStdErr)> &onChunk,
                    int *exitCode, QString *error);
 
+    // Whether a read is one step of a forward pass or a one-off. It decides nothing in
+    // SFTP mode, where a read is a read. In exec mode it decides everything: a pass is
+    // served out of one `tail` that outlives the call, and a one-off read started that way
+    // would leave a stream behind to be given up on at the next offset — which on Dropbear
+    // left the remote `tail` running for the life of the connection (bugs.md 61). So a
+    // read NOTHING FOLLOWS says so, and runs one bounded command that ends on its own.
+    enum class ReadPattern {
+        Sequential, // the next read will very likely be at offset + what this returns
+        Isolated,   // a probe: the head comparison, a proof read
+    };
+
     // Read up to `length` bytes at `offset` of the open file. Returns the number of
     // bytes read, 0 at EOF, or -1 on error (with `error` filled). Forward-only in
     // practice (invariant #9); the seek exists to resume after a reconnect.
-    qint64 readAt(qint64 offset, char *buffer, qint64 length, QString *error);
+    qint64 readAt(qint64 offset, char *buffer, qint64 length, QString *error,
+                  ReadPattern pattern = ReadPattern::Sequential);
 
 private:
     struct Impl;

@@ -85,6 +85,22 @@ Passes run and closed:
   that reached a server (`SshSession::reachedServer()`), and carried to the next one until
   then, as an impatient retry rather than with the open's full timeout.
 
+- **2026-12-01**, entry 61 — reported by the user, with a screenshot of `top` on the device: a
+  column of `tail -c +1 /media/depot/logs/vmsapp.log` processes, all children of one SSH
+  connection, all asleep. The exec transport's streaming read (`streamReadCommand()`, fix (d)
+  of the SSH-speed work) dropped a stream by closing its channel, on the written belief that
+  the server would close the pipe and the `tail` would die of SIGPIPE. OpenSSH does — and
+  every server in the harness was OpenSSH. Dropbear keeps a session channel open until its
+  process exits, so a `tail` blocked writing into a window nobody would read again slept
+  for the life of the connection. The fetcher's stall probe read 4 KB at offset 0 every
+  30 s on an idle log, started a `tail -c +1` to do it and gave it up at the next read: one
+  leaked process per probe per open log, on exactly the servers the fallback exists for.
+  Fixed twice over: a read nothing follows (`ReadPattern::Isolated` — the head probe, the
+  size ladder's proof read) runs the bounded `readCommand()`, which `head` ends on the far
+  end; and a stream announces its PID (`echo $$; exec tail …`) and is `kill`ed by it before
+  its channel is closed. A Dropbear server joined the harness, which is the only place
+  the second half can be seen failing.
+
 Entry 23 is what is left, and it is not waiting on a patch: it is a standing
 product decision nobody has taken.
 

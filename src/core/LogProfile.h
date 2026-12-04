@@ -95,6 +95,19 @@ struct LogProfile
     // open because of it is worse than one that opens on the defaults and says so.
     QString        serialProfile;
 
+    // WHAT THIS LOG IS CALLED ONCE IT HAS BEEN ROTATED OUT — a name template parsed by
+    // RotationScheme (`{name}.1`, `{name}.%Y-%m-%d`, …), empty meaning NONE (SPEC.md §3,
+    // §4). Set, a rotation of the open log is CONTINUED: the old file's records stay, the
+    // bytes it got that loftail had not read yet are recovered from it, and the new file
+    // follows below. None is exactly what every log did before the setting existed.
+    //
+    // BESIDE FormatSettings for the reason the four fields above give: nothing about it
+    // changes how one record is read, so it must not make an edit cost a rescan. And it
+    // reaches a log the way serialProfile does — through an address-keyed store a fetcher
+    // re-reads per poll (RotationFetchOptions.h) and a setter on the Document — never by
+    // being read off the profile on the paint or ingest path.
+    QString        rotation;
+
     // What a log nobody has said anything about gets, before any node exists: the
     // conventional log4cplus layout, auto-detected encoding, zone inferred from the
     // pattern, no wrapping. This is the value the ROOT node is created with.
@@ -109,7 +122,8 @@ struct LogProfile
     bool operator==(const LogProfile &o) const
     {
         return format == o.format && wrapMode == o.wrapMode && configPath == o.configPath
-            && restartScript == o.restartScript && serialProfile == o.serialProfile;
+            && restartScript == o.restartScript && serialProfile == o.serialProfile
+            && rotation == o.rotation;
     }
     bool operator!=(const LogProfile &o) const { return !(*this == o); }
 };

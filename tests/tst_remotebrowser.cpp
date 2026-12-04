@@ -27,6 +27,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QLineEdit>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -194,7 +195,11 @@ private slots:
     void aTypeThatCannotBrowseSaysWhyInItsGroup();
     void anAddressIsShownWithoutAPortAndOnvifDetailsLeadWithTheHardware();
     void connectingDirectlyFillsTheHostFormFromAType();
+    void theDirectRowOffersEveryTypeAndCustom();
+    void aTypeChosenBesideTheAddressFillsTheHostFormBeforeItOpens();
+    void aLogTypedInTheBrowserWinsOverTheTypesDefault();
     void openWaitsForARowAndALog();
+    void aSingleClickSelectsAndDoesNotOpenEvenWhereTheStyleActivatesOnOneClick();
     void typingKeepsTheFirstResultSelected();
     void upAndDownStepThroughTheResultsWithoutLeavingTheFilter();
     void aResultThatTurnsUpIsSelectedOnlyIfNothingWas();
@@ -253,7 +258,7 @@ void TestRemoteBrowser::discoveredDevicesAppearUnderTheirTypeAndOpenByReference(
     // The type's default log is offered as soon as the device is chosen.
     QCOMPARE(log->currentText(), QStringLiteral("/var/log/camera.log"));
 
-    // RETURN ON THE ROW opens it — itemActivated, which is both the double-click and the key.
+    // RETURN ON THE ROW opens it — taken by hand in the dialog's event filter.
     dialog.show();
     tree->setFocus();
     QTest::keyClick(tree, Qt::Key_Return);
@@ -453,6 +458,8 @@ void TestRemoteBrowser::connectingDirectlyFillsTheHostFormFromAType()
         auto *host = form->findChild<QLineEdit *>(QStringLiteral("remoteHostField"));
         QCOMPARE(host->text(), QStringLiteral("10.0.0.9"));
         auto *from = form->findChild<QComboBox *>(QStringLiteral("remoteSettingsFrom"));
+        // CUSTOM beside the address leaves the form where it always started.
+        QCOMPARE(from->currentIndex(), 0);
         const int at = from->findData(QStringLiteral("type:Cameras"));
         QVERIFY(at > 0);
         from->setCurrentIndex(at);
@@ -471,6 +478,110 @@ void TestRemoteBrowser::connectingDirectlyFillsTheHostFormFromAType()
     QCOMPARE(dialog.result(), int(QDialog::Accepted));
     QCOMPARE(dialog.choice(), RemoteBrowserDialog::Choice::Direct);
     QCOMPARE(dialog.chosenUrl(), QStringLiteral("telnet://root@10.0.0.9:23/var/log/camera.log"));
+}
+
+void TestRemoteBrowser::theDirectRowOffersEveryTypeAndCustom()
+{
+    HostBookmarkStore store = freshStore();
+    RemoteBrowserDialog dialog(&store);
+    auto *picker = dialog.findChild<QComboBox *>(QStringLiteral("remoteBrowserDirectType"));
+    auto *rescan = dialog.findChild<QPushButton *>(QStringLiteral("remoteBrowserRescan"));
+    QVERIFY(picker && rescan);
+    // With no type saved there is nothing to choose: Custom alone, and the picker greyed.
+    QCOMPARE(picker->count(), 1);
+    QVERIFY(picker->itemData(0).toString().isEmpty());
+    QVERIFY(!picker->isEnabled());
+
+    QVERIFY(store.saveType(cameras()));
+    RemoteType routers;
+    routers.name = QStringLiteral("Routers");
+    routers.serviceType = QStringLiteral("_ssh._tcp");
+    QVERIFY(store.saveType(routers));
+    rescan->click();
+    QCOMPARE(picker->count(), 3);
+    QVERIFY(picker->isEnabled());
+    QVERIFY(picker->itemData(0).toString().isEmpty());   // Custom stays first
+    QCOMPARE(picker->itemData(1).toString(), QStringLiteral("Cameras"));
+    QCOMPARE(picker->itemData(2).toString(), QStringLiteral("Routers"));
+
+    // A choice survives a reload by name, and falls back to Custom once its type is gone.
+    picker->setCurrentIndex(2);
+    rescan->click();
+    QCOMPARE(picker->currentData().toString(), QStringLiteral("Routers"));
+    QVERIFY(store.removeType(QStringLiteral("Routers")));
+    rescan->click();
+    QCOMPARE(picker->currentIndex(), 0);
+}
+
+void TestRemoteBrowser::aTypeChosenBesideTheAddressFillsTheHostFormBeforeItOpens()
+{
+    HostBookmarkStore store = freshStore();
+    QVERIFY(store.saveType(cameras()));
+    RemoteBrowserDialog dialog(&store);
+    auto *direct = dialog.findChild<QLineEdit *>(QStringLiteral("remoteBrowserDirect"));
+    auto *picker = dialog.findChild<QComboBox *>(QStringLiteral("remoteBrowserDirectType"));
+    auto *connectButton = dialog.findChild<QPushButton *>(QStringLiteral("remoteBrowserDirectButton"));
+    QVERIFY(direct && picker && connectButton);
+    picker->setCurrentIndex(picker->findData(QStringLiteral("Cameras")));
+    direct->setText(QStringLiteral("10.0.0.9"));
+
+    // What the form showed is RECORDED in the lambda and asserted after it, and the form is
+    // closed unconditionally: a QCOMPARE failing inside the lambda would return out of it and
+    // leave the modal up, which hangs the case instead of failing it.
+    bool sawForm = false;
+    QString from, user, host;
+    int connection = -1;
+    QTimer::singleShot(0, this, [&] {
+        auto *form = qobject_cast<OpenRemoteDialog *>(QApplication::activeModalWidget());
+        if (!form)
+            return;
+        sawForm = true;
+        from = form->findChild<QComboBox *>(QStringLiteral("remoteSettingsFrom"))
+                   ->currentData().toString();
+        connection = form->findChild<QComboBox *>(QStringLiteral("remoteConnectionCombo"))
+                         ->currentData().toInt();
+        user = form->findChild<QLineEdit *>(QStringLiteral("remoteUserField"))->text();
+        host = form->findChild<QLineEdit *>(QStringLiteral("remoteHostField"))->text();
+        form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Open)->click();
+        if (form->isVisible())
+            form->reject();   // Open was disabled: no log path came across
+    });
+    connectButton->click();
+    QVERIFY(sawForm);
+    // ALREADY FILLED, with no gesture inside the form — and the form says where from.
+    QCOMPARE(from, QStringLiteral("type:Cameras"));
+    QCOMPARE(connection, int(RemoteType::Connection::Telnet));
+    QCOMPARE(user, QStringLiteral("root"));
+    QCOMPARE(host, QStringLiteral("10.0.0.9"));
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.choice(), RemoteBrowserDialog::Choice::Direct);
+    QCOMPARE(dialog.chosenUrl(), QStringLiteral("telnet://root@10.0.0.9:23/var/log/camera.log"));
+}
+
+void TestRemoteBrowser::aLogTypedInTheBrowserWinsOverTheTypesDefault()
+{
+    HostBookmarkStore store = freshStore();
+    QVERIFY(store.saveType(cameras()));
+    RemoteBrowserDialog dialog(&store);
+    auto *direct = dialog.findChild<QLineEdit *>(QStringLiteral("remoteBrowserDirect"));
+    auto *picker = dialog.findChild<QComboBox *>(QStringLiteral("remoteBrowserDirectType"));
+    auto *log = dialog.findChild<QComboBox *>(QStringLiteral("remoteBrowserLog"));
+    auto *connectButton = dialog.findChild<QPushButton *>(QStringLiteral("remoteBrowserDirectButton"));
+    QVERIFY(direct && picker && log && connectButton);
+    picker->setCurrentIndex(picker->findData(QStringLiteral("Cameras")));
+    log->setEditText(QStringLiteral("/var/log/other.log"));
+    direct->setText(QStringLiteral("10.0.0.9"));
+
+    QTimer::singleShot(0, this, [] {
+        if (auto *form = qobject_cast<OpenRemoteDialog *>(QApplication::activeModalWidget())) {
+            form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Open)->click();
+            if (form->isVisible())
+                form->reject();
+        }
+    });
+    connectButton->click();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.chosenUrl(), QStringLiteral("telnet://root@10.0.0.9:23/var/log/other.log"));
 }
 
 void TestRemoteBrowser::openWaitsForARowAndALog()
@@ -835,6 +946,58 @@ void TestRemoteBrowser::recentlyOpenedRowsComeFirstAndTheRestKeepTheirOrder()
                           QStringLiteral("Garage door"), QStringLiteral("Attic"),
                           QStringLiteral("Yard")}));
     QCOMPARE(selectedName(tree), QStringLiteral("Garage door"));
+}
+
+namespace {
+// Breeze under Plasma's default "single-click to open": the hint that makes QAbstractItemView
+// emit itemActivated on a single click. CI resolves Fusion, which leaves it off, so without
+// this the case passes against the very connection it exists to forbid.
+class SingleClickStyle : public QProxyStyle
+{
+public:
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+                  QStyleHintReturn *returnData) const override
+    {
+        if (hint == SH_ItemView_ActivateItemOnSingleClick)
+            return 1;
+        return QProxyStyle::styleHint(hint, option, widget, returnData);
+    }
+};
+} // namespace
+
+void TestRemoteBrowser::aSingleClickSelectsAndDoesNotOpenEvenWhereTheStyleActivatesOnOneClick()
+{
+    HostBookmarkStore store = freshStore();
+    QVERIFY(store.saveType(cameras()));
+    m_script.devices[QStringLiteral("Cameras")] = {
+        device(QStringLiteral("urn:uuid:cam-1"), QStringLiteral("Lobby"),
+               QStringLiteral("10.0.0.5"), {QStringLiteral("model=X100")})};
+
+    RemoteBrowserDialog dialog(&store);
+    auto *tree = dialog.findChild<QTreeWidget *>(QStringLiteral("remoteBrowserTree"));
+    auto *log = dialog.findChild<QComboBox *>(QStringLiteral("remoteBrowserLog"));
+    QVERIFY(tree && log);
+    SingleClickStyle style;
+    tree->setStyle(&style);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QTRY_VERIFY(rowNamed(tree, QStringLiteral("Cameras"), QStringLiteral("Lobby")));
+    QTreeWidgetItem *lobby = rowNamed(tree, QStringLiteral("Cameras"), QStringLiteral("Lobby"));
+    QVERIFY(style.styleHint(QStyle::SH_ItemView_ActivateItemOnSingleClick, nullptr, tree, nullptr));
+
+    const QPoint at = tree->visualItemRect(lobby).center();
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, at);
+    QTest::qWait(100);
+    QVERIFY2(dialog.isVisible() && dialog.result() != int(QDialog::Accepted),
+             "a single click opened the row; it must only select it");
+    QCOMPARE(tree->currentItem(), lobby);
+    // The click is what offers the log, and the reader needs the dialog still up to see it.
+    QCOMPARE(log->currentText(), QStringLiteral("/var/log/camera.log"));
+
+    QTest::mouseDClick(tree->viewport(), Qt::LeftButton, {}, at);
+    QTRY_COMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.choice(), RemoteBrowserDialog::Choice::Discovered);
+    tree->setStyle(nullptr);
 }
 
 int main(int argc, char *argv[])

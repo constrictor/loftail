@@ -86,6 +86,13 @@ public:
     // onto a file that never had one, which some parsers refuse.
     QByteArray encode(const QString &text) const;
 
+    // The byte-order mark of the RESOLVED encoding — EF BB BF, FF FE or FE FF — and
+    // empty for the system codepage, which has none. A BYTE comparison against it is
+    // how a rotation segment's own BOM is recognised and stepped over (invariant #8:
+    // never look for it in decoded text, where ConvertInitialBom keeps U+FEFF and a
+    // `^`-anchored recordStartRe would then miss the segment's first line).
+    QByteArray bomBytes() const;
+
 private:
     Encoding m_requested = Encoding::Auto;
     Encoding m_resolved = Encoding::Utf8;
