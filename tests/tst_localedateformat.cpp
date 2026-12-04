@@ -95,8 +95,14 @@ void TestLocaleDateFormat::everyLocaleFormatRoundTripsToTheSameInstant()
 void TestLocaleDateFormat::aZoneTokenLeavesNoBlankBehindWhereverItSits()
 {
     // en_US closes on its zone (`h:mm:ss AP t`), zh_CN opens on it (`t HH:mm:ss`).
+    // How en_US spells the rest is CLDR's and moves with the Qt build: 6.4 writes
+    // `h:mm:ss AP`, 6.8 writes `h:mm:ss<U+202F>Ap` (a narrow no-break space and the
+    // locale's own AM/PM case). So the case asserts the property — the zone and the blank
+    // that set it apart are gone, the AM/PM marker is not — never one CLDR's spelling.
     const QString us = localeDateTimeFormat(QLocale(QStringLiteral("en_US")), false);
-    QVERIFY2(us.endsWith(QLatin1String(" AP")), qPrintable(us));
+    QVERIFY2(!us.endsWith(u't'), qPrintable(us));
+    QCOMPARE(us, us.trimmed()); // trimmed() counts U+202F as a blank
+    QVERIFY2(us.endsWith(QLatin1String("ap"), Qt::CaseInsensitive), qPrintable(us));
     const QString cn = localeDateTimeFormat(QLocale(QStringLiteral("zh_CN")), false);
     QVERIFY2(!cn.contains(QLatin1String("  ")), qPrintable(cn));
     QVERIFY2(cn.endsWith(QLatin1String("HH:mm:ss")), qPrintable(cn));
