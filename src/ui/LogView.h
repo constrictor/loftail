@@ -373,6 +373,11 @@ public:
     // without a shown window. No-op outside AlwaysOn.
     void measureBlockOfRecord(int record);
 
+    // Whether a width change is still waiting on the 120 ms debounce that re-keys the
+    // estimator (§7.1.1). Public for tests, which used to sleep past it and so lost
+    // whenever a loaded runner fired the timer late; they wait for this instead.
+    bool remeasurePending() const;
+
     // The selected record's wrapped height in display lines, or its unwrapped
     // display height when it does not wrap. Drives the geometry statics below, and
     // public for the same reason lineHeight() is: it is the number a SelectedRecordOnly

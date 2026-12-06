@@ -978,6 +978,11 @@ void LogView::measureBlock(int block)
     m_estimated.measureBlock(block, lines, first - start);
 }
 
+bool LogView::remeasurePending() const
+{
+    return m_resizeTimer && m_resizeTimer->isActive();
+}
+
 void LogView::measureBlockOfRecord(int record)
 {
     if (!estimating())

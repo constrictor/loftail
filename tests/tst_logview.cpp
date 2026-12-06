@@ -412,6 +412,31 @@ private slots:
 
 namespace {
 
+// Let a remeasure that is already in flight land before the gesture under test. The
+// debounce is 120 ms and everything in the setup goes through it — the wrap mode, each
+// column resize, and a hidden view's own deferred layout — so a case that did not wait
+// here could read the setup's remeasure as the gesture's answer.
+//
+// It WAITS FOR THE TIMERS rather than sleeping past them. A fixed 200 ms held on Linux and
+// lost on the macOS runner, where the 120 ms timer fired late often enough to fail a
+// different case on different runs — and a late fire is worse than a missing one, since
+// it re-keys the estimator AFTER a case has measured and silently drops what it measured.
+// Every live LogView is asked, because several cases settle two views in turn and the
+// first one's debounce is the one that lands during the second one's wait. The 200 ms
+// stays as a floor: what a case sets up before calling this may still have a layout of its
+// own to deliver first.
+void settleRemeasure()
+{
+    QTest::qWait(200);
+    const auto anyPending = [] {
+        for (QWidget *w : QApplication::allWidgets())
+            if (auto *view = qobject_cast<LogView *>(w); view && view->remeasurePending())
+                return true;
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!anyPending(), 5000);
+}
+
 // Hover a viewport point and report the tooltip it produced, or a null string.
 //
 // QToolTip hides on a timer rather than at once, so the previous case's tip has to be
@@ -4108,7 +4133,7 @@ void TestLogView::aTabbedRecordBreaksWhereItAlwaysDidWhenFindIsArmed()
     renderViewport(view);
     aimWrapWidth(view, 380, 8);
     renderViewport(view);
-    QTest::qWait(250); // the debounced resize is what re-keys the estimator to this width
+    settleRemeasure(); // the debounced resize is what re-keys the estimator to this width
 
     const int lh = view.lineHeight();
     view.measureBlockOfRecord(0);
@@ -4322,7 +4347,7 @@ int prepareWrappedMarkView(LogView &view, int chars)
     renderViewport(view);
     aimWrapWidth(view, chars, 30);
     renderViewport(view);
-    QTest::qWait(250); // the debounced resize re-keys the estimator to this width
+    settleRemeasure(); // the debounced resize is what re-keys the estimator to this width
     view.measureBlockOfRecord(0);
     return view.estimatedGeometry().recordHeightLines(0);
 }
@@ -4648,15 +4673,6 @@ void settleWrapWidth(const EstimatedGeometry &g, int wasWidth)
 void settleLayout(LogView &view)
 {
     (void)renderViewport(view);
-}
-
-// Let a remeasure that is already in flight land before the gesture under test. The
-// debounce is 120 ms and everything in the setup goes through it — the wrap mode, each
-// column resize, and a hidden view's own deferred layout — so a case that did not wait
-// here could read the setup's remeasure as the gesture's answer.
-void settleRemeasure()
-{
-    QTest::qWait(200);
 }
 
 // A NARROW message section with the viewport's remainder left empty after it. The two
@@ -6354,7 +6370,7 @@ void TestLogView::aWrappedRecordPastTheDisplayCapSaysSoToo()
     view.resize(900, (RecordIndex::kDisplayLineCap + 4) * view.lineHeight() + 40);
     view.setWrapMode(LogView::WrapMode::AlwaysOn);
     renderViewport(view);
-    QTest::qWait(250); // the debounced resize re-keys the estimator to this width
+    settleRemeasure(); // the debounced resize is what re-keys the estimator to this width
     view.measureBlockOfRecord(0);
     QCOMPARE(view.estimatedGeometry().recordHeightLines(0), int(RecordIndex::kDisplayLineCap));
 
