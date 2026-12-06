@@ -123,6 +123,12 @@ public:
     // case, where OK already means "open the log like this".
     void setApplyTarget(const QString &name);
 
+    // Open scrolled to the run-start pattern, with the keyboard in it — the Runs pane's
+    // button, which is the way to that setting now that the pane does not edit it. Acted
+    // on in showEvent(), after the first layout, since a scroll area cannot bring a child
+    // into view before either of them has a size.
+    void revealRunSplitting();
+
     // The edited tree — the defaults and the ordered pattern list. Read after exec()
     // returns Accepted.
     const LogSettingsTree &tree() const { return m_settings; }
@@ -294,6 +300,8 @@ private:
     // reason: the editor scrolls now, so the initial height is derived rather than
     // inherited from a floor, and re-deriving it would take a resize back off the user.
     bool              m_heightSettled = false;
+    // Set by revealRunSplitting(), spent by the first showEvent().
+    bool              m_revealRunSplitting = false;
     int               m_preferredEditorHeight = 0;
     QScrollArea      *m_editorScroll = nullptr;
     QTreeWidget      *m_treeWidget = nullptr;

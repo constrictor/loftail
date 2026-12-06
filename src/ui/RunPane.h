@@ -22,9 +22,7 @@
 #include <QWidget>
 
 QT_BEGIN_NAMESPACE
-class QCheckBox;
 class QLabel;
-class QLineEdit;
 class QListWidget;
 class QPushButton;
 QT_END_NAMESPACE
@@ -34,15 +32,16 @@ namespace loftail {
 class Document;
 
 // Run selection side pane (SPEC.md §3a). A log file often concatenates several app
-// runs; the user types a "run-start" regexp that splits the file into runs and picks
-// ONE to view/tail. Like the other panes it binds to the ACTIVE document by signal
+// runs; a "run-start" pattern splits the file into runs and the user picks ONE to
+// view/tail. Like the other panes it binds to the ACTIVE document by signal
 // (invariant #7): setDocument() rebinds, never a global "current file".
 //
 // The pane owns no per-file state of its own: the run-start PATTERN is part of the
-// document's FormatSettings (persisted per-file like the format), and the run list +
-// current selection live on the Document. The pane edits the pattern (emitting
-// runStartChanged) and selects a run (emitting runSelected); MainWindow turns both
-// into Document calls wrapped in a model reset, exactly like the Filters pane.
+// log's settings and is EDITED IN PREFERENCES (LogProfileEditor's "Run splitting"
+// section), never here — this pane says which pattern is in force and offers a button
+// to that setting, under the list (preferencesRequested). The run list + current
+// selection live on the Document; picking a run emits runSelected, which MainWindow
+// turns into a Document call wrapped in a model reset, exactly like the Filters pane.
 class RunPane : public QWidget
 {
     Q_OBJECT
@@ -85,19 +84,19 @@ public:
     static constexpr int kRunErrorRole = Qt::UserRole + 4;
     static constexpr int kRunWarnRole  = Qt::UserRole + 5;
 
-    // Rebind to a document (or nullptr to clear). Fills the pattern field from the
-    // document's configured matcher and rebuilds the run list.
+    // Rebind to a document (or nullptr to clear) and rebuild the run list and the
+    // description of the pattern in force under it.
     void setDocument(Document *document);
 
     // Rebuild the run list + counts from the document. Called as indexing finishes
     // and on each live append/rescan so newly-detected runs appear (SPEC.md §3a).
-    // Does NOT touch the pattern field, so it never clobbers in-progress typing.
     void refresh();
 
 signals:
-    // The user changed the run-start query. MainWindow stores it in the document's
-    // FormatSettings (persisting it), reconfigures the Document, and re-applies.
-    void runStartChanged(const QString &pattern, bool regex, bool caseSensitive);
+    // The button under the list was pressed: open Preferences on the run-splitting
+    // settings of the log in front. The pane cannot do that itself — the dialog is the
+    // window's, and so is knowing which log's node to open it on.
+    void preferencesRequested();
 
     // The user chose a run to view: an index into Document::runs(), or kAllRuns for the
     // explicit "All runs" entry (no restriction). Picking the run that is LAST is how
@@ -121,27 +120,21 @@ private:
     // own band measured 1.00:1 on a white theme for eight milestones. Only that one role
     // is written, so Base, Text and Highlight keep tracking the theme.
     void applyZebraColour();
-    void emitPattern();
     void rebuildRunList();
-    // Re-word the note under the Apply button: quiet while the field agrees with the
-    // pattern in force, active once it does not. Writes ONLY on a real change of state
-    // — it runs on every live append (rebuildRunList) and a setStyleSheet() there is a
-    // full style repolish per tick, which is the same "rewrite only on a real change"
-    // rule the dock titles and tab labels keep.
-    void updateApplyNote();
+    // Re-word the description under the list. Writes ONLY on a real change — it runs on
+    // every live append (rebuildRunList), and QLabel::setText() relays the pane out
+    // whether or not the text moved: the "rewrite only on a real change" rule the dock
+    // titles and tab labels keep.
+    void setInfo(const QString &text);
 
     Document  *m_document = nullptr;
     bool       m_populating = false; // guards signal storms while repopulating
 
-    QLineEdit  *m_patternEdit = nullptr;
-    QCheckBox  *m_regex = nullptr;
-    QCheckBox  *m_case = nullptr;
-    QPushButton *m_apply = nullptr;
-    QLabel     *m_applyNote = nullptr; // why this pane has an Apply button at all
-    QLabel     *m_info = nullptr;   // "N runs" / invalid-regex notice
-    // Tri-state so the first write always happens: -1 is "nothing written yet", 0 quiet,
-    // 1 active. See updateApplyNote().
-    int         m_noteState = -1;
+    // The bottom of the pane, in that order: what pattern is in force and what it
+    // found, then the way to change it. Below the list and not above it — the list is
+    // what the pane is for, and the pattern is set once per kind of log.
+    QLabel      *m_info = nullptr;
+    QPushButton *m_preferences = nullptr;
     // The run list is the one thing in this pane that GROWS: it is as long as the log
     // has runs, which is unknown when the pane is built and changes while it scans.
     // Row 0 is "All runs", row 1 is the separator where there are runs at all, and

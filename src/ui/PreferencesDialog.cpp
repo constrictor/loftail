@@ -1380,6 +1380,21 @@ void PreferencesDialog::showEvent(QShowEvent *event)
     // Once. Every later rebuild leaves the handle where it is, and so does a drag — see
     // applyInitialSplit().
     applyInitialSplit();
+
+    // Last, so it scrolls a layout that has settled its height and split.
+    if (m_revealRunSplitting && m_editor) {
+        m_revealRunSplitting = false;
+        if (QWidget *field = m_editor->runStartField()) {
+            if (m_editorScroll)
+                m_editorScroll->ensureWidgetVisible(field);
+            field->setFocus(Qt::OtherFocusReason);
+        }
+    }
+}
+
+void PreferencesDialog::revealRunSplitting()
+{
+    m_revealRunSplitting = true;
 }
 
 void PreferencesDialog::accept()

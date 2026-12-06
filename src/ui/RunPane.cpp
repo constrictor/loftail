@@ -18,7 +18,6 @@
 
 #include "RunPane.h"
 
-#include "MessageLabel.h"
 #include "UiColors.h"
 
 #include "Document.h"
@@ -28,13 +27,11 @@
 #include "Record.h"
 
 #include <QApplication>
-#include <QCheckBox>
 #include <QDateTime>
 #include <QEvent>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
 #include <QPushButton>
@@ -346,51 +343,6 @@ void RunPane::buildUi()
 {
     auto *root = new QVBoxLayout(this);
 
-    auto *box = new QGroupBox(tr("Run start"), this);
-    auto *v = new QVBoxLayout(box);
-
-    v->addWidget(new QLabel(
-        tr("Regexp marking where each run begins (matched against the\n"
-                       "whole log line). Leave empty to view the entire file."),
-        box));
-
-    m_patternEdit = new QLineEdit(box);
-    m_patternEdit->setObjectName(QStringLiteral("runStartPattern")); // test contract, never translated
-    m_patternEdit->setPlaceholderText(tr("e.g. Application starting"));
-    ensureReadablePlaceholder(m_patternEdit);
-    m_patternEdit->setClearButtonEnabled(true);
-    v->addWidget(m_patternEdit);
-
-    auto *opts = new QHBoxLayout;
-    m_regex = new QCheckBox(tr("Regex"), box);
-    m_regex->setObjectName(QStringLiteral("runStartRegex")); // test contract, never translated
-    m_case = new QCheckBox(tr("Case sensitive"), box);
-    m_case->setObjectName(QStringLiteral("runStartCase")); // test contract, never translated
-    opts->addWidget(m_regex);
-    opts->addWidget(m_case);
-    opts->addStretch(1);
-    m_apply = new QPushButton(tr("Apply"), box);
-    m_apply->setObjectName(QStringLiteral("runApply")); // test contract, never translated
-    opts->addWidget(m_apply);
-    v->addLayout(opts);
-
-    // This pane is the only one with an Apply button — the Filters and Highlighters panes
-    // act as the user types — so it says why, next to the button that is the difference.
-    // Splitting a log into runs re-partitions and re-applies the whole view, which is not
-    // something to do per keystroke; but by the time a reader reaches this pane they have
-    // learned everywhere else that an edit takes effect as it is made, so an unpressed
-    // Apply otherwise reads as a pane that has stopped responding.
-    m_applyNote = new MessageLabel(box);
-    m_applyNote->setObjectName(QStringLiteral("runApplyNote")); // test contract, never translated
-    v->addWidget(m_applyNote);
-
-    m_info = new QLabel(box);
-    m_info->setObjectName(QStringLiteral("runInfo")); // test contract, never translated
-    m_info->setWordWrap(true);
-    v->addWidget(m_info);
-
-    root->addWidget(box);
-
     auto *runBox = new QGroupBox(tr("Run"), this);
     auto *rv = new QVBoxLayout(runBox);
     m_runList = new QListWidget(runBox);
@@ -420,24 +372,38 @@ void RunPane::buildUi()
     m_runList->setItemDelegate(new RunItemDelegate(m_runList));
     rv->addWidget(m_runList, 1);
     // The run box is the one thing here that takes the spare height, and there is
-    // deliberately NO trailing addStretch: a stretch below would compete for the same
-    // pixels and pin the list to its floor with an empty gap under it.
+    // deliberately NO addStretch anywhere: one between the list and the bottom row would
+    // compete for the same pixels and pin the list to its floor with an empty gap.
     root->addWidget(runBox, 1);
 
-    // APPLY AND RETURN ARE THE ONLY ROUTE OUT OF THIS PANE. Both boxes were once wired
-    // to emitPattern as well, which meant ticking Regex applied whatever half-typed
-    // pattern was standing in the field — re-splitting and re-reading the whole log, and
-    // persisting that pattern into the log's settings node — for a gesture the user had
-    // not pressed Apply for, and which threw away a pinned run on the way (SPEC.md §3a).
-    // Nothing here may emit runStartChanged on an edit; a new control belongs on the
-    // note below, not on this list.
-    connect(m_apply, &QPushButton::clicked, this, &RunPane::emitPattern);
-    connect(m_patternEdit, &QLineEdit::returnPressed, this, &RunPane::emitPattern);
-    // NOTHING in this pane is applied as it is edited, so every editable control has to
-    // say so — which is the whole of what these three connections do.
-    connect(m_patternEdit, &QLineEdit::textChanged, this, &RunPane::updateApplyNote);
-    connect(m_regex, &QCheckBox::toggled, this, &RunPane::updateApplyNote);
-    connect(m_case, &QCheckBox::toggled, this, &RunPane::updateApplyNote);
+    // THE RUN-START PATTERN IS NOT EDITED HERE. It is a setting of the log, like its
+    // format, and lives with the others in Preferences ▸ Run splitting — this pane used
+    // to carry a second editor for it, with an Apply button of its own because splitting
+    // re-reads the whole view, which made it the one pane whose edits were not live and
+    // the one place a setting could be half-typed over a log. What stays is what the
+    // reader needs while reading: which pattern is in force, what it found, and the way
+    // to it. At the BOTTOM, under the list, because the list is what the pane is for and
+    // the pattern is set once per kind of log.
+    m_info = new QLabel(this);
+    m_info->setObjectName(QStringLiteral("runInfo")); // test contract, never translated
+    m_info->setWordWrap(true);
+    // The pattern is the user's text, not markup: a run starting at "<init>" must read
+    // as exactly that.
+    m_info->setTextFormat(Qt::PlainText);
+    root->addWidget(m_info);
+
+    m_preferences = new QPushButton(tr("Run Splitting in Preferences…"), this);
+    m_preferences->setObjectName(QStringLiteral("runPreferences")); // test contract, never translated
+    m_preferences->setToolTip(tr("Open Preferences on the run-start pattern of this log."));
+    // NEVER DISABLED, the reason File ▸ Preferences never is: with no log open the
+    // dialog opens on the defaults, which carry a run-start pattern too, and a disabled
+    // button would be the one control in the pane that answers nothing.
+    connect(m_preferences, &QPushButton::clicked, this, &RunPane::preferencesRequested);
+    auto *buttonRow = new QHBoxLayout;
+    buttonRow->addWidget(m_preferences);
+    buttonRow->addStretch(1);
+    root->addLayout(buttonRow);
+
     // currentRowChanged, not itemClicked: a list is walked with the arrow keys as well
     // as clicked, and only the current-row signal covers both. It fires on programmatic
     // changes too — including the clear() in rebuildRunList(), which emits row -1 — so
@@ -478,27 +444,7 @@ void RunPane::changeEvent(QEvent *event)
 void RunPane::setDocument(Document *document)
 {
     m_document = document;
-
-    m_populating = true;
-    if (m_document) {
-        const TextMatcher &m = m_document->runStartMatcher();
-        m_patternEdit->setText(m.pattern());
-        m_regex->setChecked(m.isRegex());
-        m_case->setChecked(m.caseSensitivity() == Qt::CaseSensitive);
-    } else {
-        m_patternEdit->clear();
-        m_regex->setChecked(false);
-        m_case->setChecked(false);
-    }
-    m_populating = false;
-
-    const bool enabled = m_document != nullptr;
-    m_patternEdit->setEnabled(enabled);
-    m_regex->setEnabled(enabled);
-    m_case->setEnabled(enabled);
-    m_apply->setEnabled(enabled);
-    m_runList->setEnabled(enabled);
-
+    m_runList->setEnabled(m_document != nullptr);
     rebuildRunList();
 }
 
@@ -507,11 +453,10 @@ void RunPane::refresh()
     rebuildRunList();
 }
 
-void RunPane::emitPattern()
+void RunPane::setInfo(const QString &text)
 {
-    if (m_populating || !m_document)
-        return;
-    emit runStartChanged(m_patternEdit->text(), m_regex->isChecked(), m_case->isChecked());
+    if (m_info->text() != text)
+        m_info->setText(text);
 }
 
 void RunPane::rebuildRunList()
@@ -605,66 +550,32 @@ void RunPane::rebuildRunList()
         m_runList->setCurrentRow(sel >= 0 ? sel + kFirstRunRow : kAllRunsRow);
         m_runList->verticalScrollBar()->setValue(scroll);
 
-        // Status line under the pattern field.
+        // The description under the list. It names the pattern in force, because
+        // nothing else in the pane shows it any more and "3 runs" alone does not say
+        // what they were split at.
         const TextMatcher &m = m_document->runStartMatcher();
+        const QString quoted = QChar(0x201C) + m.pattern() + QChar(0x201D);
         if (m.pattern().isEmpty())
-            m_info->setText(tr("No run-start pattern — viewing the whole file."));
+            setInfo(tr("No run-start pattern — viewing the whole file."));
         else if (!m.isValid())
-            m_info->setText(tr("Invalid regex — nothing matched."));
+            setInfo(tr("The run-start pattern %1 is not a valid regex — nothing matched.")
+                        .arg(quoted));
         else if (runs.isEmpty())
-            m_info->setText(tr("Pattern matched no run starts."));
+            setInfo(tr("No line matches the run-start pattern %1.").arg(quoted));
         else
-            m_info->setText(tr("%1 run(s) detected.").arg(runs.size()));
+            setInfo(tr("%n run(s) starting at lines matching %1.", nullptr, int(runs.size()))
+                        .arg(quoted));
     } else {
         // "All runs" is the only row there is with no log behind it, and it is what a
         // document with no runs detected resolves to as well, so the pane opens on the
         // same row either way.
         m_runList->setCurrentRow(kAllRunsRow);
-        // NOT cleared. The list below still shows its one mode row — an entry that reads
+        // NOT cleared. The list above still shows its one mode row — an entry that reads
         // as something to click — so the one widget here built to explain the list must
         // not fall silent exactly when there is nothing behind it to explain.
-        m_info->setText(tr("No log is open. Open one to split it into runs."));
+        setInfo(tr("No log is open. Open one to split it into runs."));
     }
     m_populating = false;
-    updateApplyNote();
-}
-
-void RunPane::updateApplyNote()
-{
-    if (m_populating)
-        return;
-
-    // "Unapplied" is measured against the matcher that is actually in force, never
-    // against a remembered copy of the field: the pattern can change from under this
-    // pane — a rebind to another log, a session restore, a settings node edited in
-    // Preferences — and every one of those routes ends at rebuildRunList().
-    //
-    // All THREE clauses are load-bearing, and the two box clauses most of all: a tick is
-    // reported by nothing but this note, so dropping either one leaves a control whose
-    // change the pane never mentions and Apply then silently acts on.
-    bool pending = false;
-    if (m_document) {
-        const TextMatcher &m = m_document->runStartMatcher();
-        pending = m_patternEdit->text() != m.pattern()
-            || m_regex->isChecked() != m.isRegex()
-            || m_case->isChecked() != (m.caseSensitivity() == Qt::CaseSensitive);
-    }
-
-    const int state = pending ? 1 : 0;
-    if (state == m_noteState)
-        return;
-    m_noteState = state;
-
-    m_applyNote->setText(pending
-        ? tr("Edited — press Apply to re-read the runs.")
-        : tr("The run-start pattern takes effect when you press Apply."));
-    // Both colours come from the palette rather than being picked, so the line lands on
-    // a dark theme as well as a light one: muted while it is only an explanation, and
-    // the caution amber once it is describing a difference the user has to resolve —
-    // which is what a caution is, something that still works and is not what was asked
-    // for. It is a colour change and not a bold, because the line does not move.
-    m_applyNote->setStyleSheet(QStringLiteral("color: %1;")
-        .arg((pending ? warningColor(palette()) : mutedColor(palette())).name()));
 }
 
 } // namespace loftail

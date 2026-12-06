@@ -103,7 +103,7 @@ LogProfileEditor::LogProfileEditor(QWidget *parent)
     // Not "starts at" (which reads as an offset or a time, with no object) and not
     // "starts with": the pattern is matched against the WHOLE line, anywhere in it, so
     // the line that begins a run typically starts with a timestamp instead. The line is
-    // the thing that matches, and saying so is what the Runs pane says at length.
+    // the thing that matches. The Runs pane has no field of its own and opens this one.
     runForm->addRow(tr("New run at lines matching:"), m_runStart);
 
     auto *flags = new QHBoxLayout;
@@ -367,6 +367,11 @@ void LogProfileEditor::setProfile(const LogProfile &p)
     else
         m_rotation->setEditText(p.rotation);
     updateRotationNote();
+}
+
+QWidget *LogProfileEditor::runStartField() const
+{
+    return m_runStart;
 }
 
 LogProfile LogProfileEditor::profile() const

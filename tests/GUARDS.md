@@ -281,9 +281,8 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | The pane docks are tabbed through a cursor (`lastTabbed`), never a written-out chain | Presets are a build option (L253) | tst_panechrome |
 | `tst_panechrome` turns on the COUNT of the pane docks as well as their names, so both come from one build-aware helper | Presets are a build option (L253) | tst_panechrome |
 | The order is selection → geometry → target line → scroll | Five filter-anchor rules (L257) | tst_logview::theWrappedSelectionIsFoldedInBeforeTheViewIsRepositioned |
-| The Runs pane's `Regex`/`Case sensitive` boxes are editors: only Apply and Return apply a pattern | Runs pane applies on Apply (L259) | tst_runpane |
-| `updateApplyNote()`'s three-way comparison is load-bearing, not redundant | Runs pane applies on Apply (L259) | tst_runpane |
-| `runStartRegex`/`runStartCase` carry object names because their labels are `tr()`'d prose | Runs pane applies on Apply (L259) | tst_runpane |
+| The Runs pane edits no run-start pattern; its description and the Preferences button sit UNDER the list, and the button is never disabled | Run-start pattern set in Preferences (L259) | tst_runpane::thePaneEditsNoPatternAndPointsAtPreferencesFromUnderTheList |
+| `applySettings()` re-splits the open log on a run-start-only change, and reconfigures the matcher ABOVE the rebuild branch | Run-start pattern set in Preferences (L259) | tst_runpane::settingTheRunStartInPreferencesResplitsTheOpenLog |
 | The `followLastRunIfMoved()` call sits ABOVE the ingest handler's `ctx != activeContext()` early return | No "Follow the last" row (L279) | tst_lastrun |
 | The separator is a hairline at half a line's height and never a blank row, drawn in a colour that is actually visible | No "Follow the last" row (L279) | tst_runpane::aRuleSeparatesTheWholeFileFromTheRunsUnderIt |
 | The mode is decided in one statement in `Document::selectRun()`, so every route in means the same thing by the same ordinal | No "Follow the last" row (L279) | tst_runpane::pickingTheRunThatIsLastIsHowYouAskToFollowIt |
