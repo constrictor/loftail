@@ -520,13 +520,15 @@ MainWindow::MainWindow(SessionRestore restore, QWidget *parent)
                                           tr("Presets"));
 #endif
 
-    // Run selection pane (§3a): a run-start regexp splits the file into runs and the
+    // Run selection pane (§3a): a run-start pattern splits the file into runs and the
     // user views one at a time. Binds to the active document by signal like the rest.
+    // The pattern itself is set in Preferences, which the pane's button opens on it.
     m_runPane = new RunPane(this);
     QDockWidget *runDock = addPaneDock(m_runPane, QStringLiteral("runsDock"),
                                        tr("Runs"));
     connect(this, &MainWindow::activeDocumentChanged, m_runPane, &RunPane::setDocument);
-    connect(m_runPane, &RunPane::runStartChanged, this, &MainWindow::onRunStartChanged);
+    connect(m_runPane, &RunPane::preferencesRequested, this,
+            [this] { openPreferences(PreferencesReveal::RunSplitting); });
     connect(m_runPane, &RunPane::runSelected, this, &MainWindow::onRunSelected);
 
     // Tab the panes together by default so they share the right edge; the user can
@@ -3645,6 +3647,11 @@ MainWindow::FormatOutcome MainWindow::offerFormat(Document *doc, const QString &
 
 void MainWindow::showPreferences()
 {
+    openPreferences(PreferencesReveal::Nothing);
+}
+
+void MainWindow::openPreferences(PreferencesReveal reveal)
+{
     // Preview the default against whichever log is open, so it can be checked against
     // real lines instead of typed blind. There may be none — the dialog is reachable
     // with an empty window, which is when someone most wants to set this up.
@@ -3675,6 +3682,8 @@ void MainWindow::showPreferences()
                       resolvedProfile(activePath));
         dlg.setApplyTarget(logSourceDisplayName(activePath));
     }
+    if (reveal == PreferencesReveal::RunSplitting)
+        dlg.revealRunSplitting();
     if (dlg.exec() != QDialog::Accepted)
         return;
 
@@ -3835,15 +3844,43 @@ void MainWindow::applySettings(const FormatSettings &newSettings)
     const bool sourceChanged   = newSettings.sourceZone != old.sourceZone;
     const bool displayChanged  = newSettings.timeDisplay != old.timeDisplay
                               || newSettings.dateStyle != old.dateStyle;
+    const bool runStartChanged = newSettings.runStartPattern != old.runStartPattern
+                              || newSettings.runStartIsRegex != old.runStartIsRegex
+                              || newSettings.runStartCaseSensitive != old.runStartCaseSensitive;
 
     // A format change re-indexes (or reparses) but does not carry a persisted run
-    // selection; the newest run is the default afterwards. A display-mode change
-    // re-derives nothing, so it must NOT drop a restore still waiting on a scan.
-    if (patternChanged || encodingChanged || sourceChanged)
+    // selection; the newest run is the default afterwards. Nor does a new run-start
+    // pattern, whose runs are a different partition from the one the restore names. A
+    // display-mode change re-derives nothing, so it must NOT drop a restore still
+    // waiting on a scan.
+    if (patternChanged || encodingChanged || sourceChanged || runStartChanged)
         ctx->pendingRunRestore.reset();
 
     ctx->settings = newSettings;
     persistFileSettings(activeContext());
+
+    // A NEW RUN-START PATTERN RE-SPLITS THE LOG HERE, and Preferences is the only place
+    // it is set (§3a) — so without this branch an OK that moved only the pattern stored
+    // it and left the open log split the old way until it was next opened. Reconfigured
+    // ABOVE the rebuild branch below and not inside its own: reformat() keeps the
+    // Document's matcher (only prepare() clears it) and onIndexFinished() re-detects runs
+    // from it, so a pattern edited together with the format must already be in place
+    // when that rebuild returns early. Over the existing index otherwise — the offsets
+    // do not move (invariant #3), so there is nothing to re-read.
+    if (runStartChanged) {
+        doc->setRunStart(newSettings.runStartPattern, newSettings.runStartIsRegex,
+                         newSettings.runStartCaseSensitive ? Qt::CaseSensitive
+                                                           : Qt::CaseInsensitive);
+        if (!patternChanged && !encodingChanged) {
+            if (m_runPane)
+                m_runPane->refresh();
+            applyActiveFilters();
+            for (DocumentView *v : std::as_const(ctx->views)) {
+                if (v->logView()->following())
+                    v->logView()->followTail();
+            }
+        }
+    }
 
     // Pattern or encoding change alters record boundaries and byte offsets (§6.1,
     // invariant #3), so the index is invalid — read the file again through the new
@@ -5144,31 +5181,6 @@ void MainWindow::updateTrayPresence()
         });
     }
     m_alertPump->start();
-}
-
-void MainWindow::onRunStartChanged(const QString &pattern, bool regex, bool caseSensitive)
-{
-    DocumentContext *ctx = activeContext();
-    if (!ctx)
-        return;
-    Document *doc = ctx->doc.get();
-
-    // The run-start pattern is part of the per-file format (persisted like it, §3a).
-    ctx->settings.runStartPattern = pattern;
-    ctx->settings.runStartIsRegex = regex;
-    ctx->settings.runStartCaseSensitive = caseSensitive;
-    persistFileSettings(ctx);
-
-    // Reconfigure + re-detect over the existing index (no rescan — offsets are
-    // unchanged, invariant #3), defaulting to the newest run, then re-apply the view.
-    doc->setRunStart(pattern, regex, caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive);
-    if (m_runPane)
-        m_runPane->refresh();
-    applyActiveFilters();
-    for (DocumentView *v : std::as_const(ctx->views)) {
-        if (v->logView()->following())
-            v->logView()->followTail();
-    }
 }
 
 void MainWindow::onRunSelected(int runIndex)
