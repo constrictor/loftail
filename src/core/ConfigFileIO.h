@@ -84,6 +84,22 @@ ConfigReadResult readConfigFile(const QString &address);
 //     an application logs is the worst thing this function could do.
 //   - THE WRITE IS ATOMIC where it can be. QSaveFile renames over the target, so a
 //     crash or a full disk leaves the previous contents rather than half a file.
+//
+// And on Windows a REFUSED RENAME IS TRIED AGAIN, briefly: replacing a file that another
+// process has open without delete-sharing fails with "Access is denied", and the usual
+// such process is a virus scanner or an indexer looking at the file for a moment — which
+// the very write before this one may have provoked. Only the rename is retried (opening
+// and writing the temporary is never refused that way), each attempt rewrites the whole
+// temporary because a failed commit() discards it, and the attempts are bounded, so a
+// file somebody really is holding still fails, with the same sentence, a few hundred
+// milliseconds later. Elsewhere a rename is not refused for a moment and is tried once.
+#if defined(Q_OS_WIN)
+inline constexpr int kConfigSaveRenameAttempts = 5;
+#else
+inline constexpr int kConfigSaveRenameAttempts = 1;
+#endif
+// The wait before the second attempt; it doubles before each one after that.
+inline constexpr int kConfigSaveFirstRetryMs = 25;
 ConfigWriteResult writeConfigFile(const QString &address, const QByteArray &bytes);
 
 // Whether `bytes` read back as `text` — the guard every config save runs before a byte

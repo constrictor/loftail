@@ -1368,11 +1368,24 @@ ConfigView *TestConfigEditor::openEditorOn(std::unique_ptr<MainWindow> &w,
 
 bool TestConfigEditor::writeExternally(const QString &path, const QByteArray &bytes)
 {
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly))
-        return false;
-    f.write(bytes);
-    return f.commit();
+    // The same bounded retry writeConfigFile() makes, and for its reason: on the Windows
+    // runner something (a virus scanner, the indexer) briefly holds a file just written
+    // without delete-sharing, and a rename over it is refused with "Access is denied". This
+    // helper stands in for SOMEBODY ELSE's editor, which is not under test, so a write that
+    // a moment later would have landed must not fail the case it is setting up.
+    int retryMs = kConfigSaveFirstRetryMs;
+    for (int attempt = 1;; ++attempt) {
+        QSaveFile f(path);
+        if (!f.open(QIODevice::WriteOnly))
+            return false;
+        f.write(bytes);
+        if (f.commit())
+            return true;
+        if (f.error() != QFileDevice::RenameError || attempt >= kConfigSaveRenameAttempts)
+            return false;
+        QTest::qSleep(retryMs);
+        retryMs *= 2;
+    }
 }
 
 static QPushButton *changeButton(ConfigView *view, const char *name)

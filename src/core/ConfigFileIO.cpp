@@ -38,6 +38,9 @@
 #include <QSaveFile>
 #include <QTimer>
 
+#include <chrono>
+#include <thread>
+
 namespace loftail {
 
 namespace {
@@ -127,19 +130,32 @@ ConfigWriteResult writeConfigFile(const QString &address, const QByteArray &byte
     const bool existed = info.exists();
     const QFile::Permissions before = existed ? QFile::permissions(address) : QFile::Permissions();
 
-    QSaveFile file(address);
-    if (!file.open(QIODevice::WriteOnly)) {
-        out.error = file.errorString();
-        return out;
-    }
-    if (file.write(bytes) != bytes.size()) {
-        out.error = file.errorString();
-        file.cancelWriting(); // the target keeps its previous contents
-        return out;
-    }
-    if (!file.commit()) {
-        out.error = file.errorString();
-        return out;
+    // One attempt everywhere but Windows; see kConfigSaveRenameAttempts for why there.
+    // The loop is the same code on every platform so that what runs on Linux CI is what
+    // runs on Windows, with only the count differing.
+    int retryMs = kConfigSaveFirstRetryMs;
+    for (int attempt = 1;; ++attempt) {
+        QSaveFile file(address);
+        if (!file.open(QIODevice::WriteOnly)) {
+            out.error = file.errorString();
+            return out;
+        }
+        if (file.write(bytes) != bytes.size()) {
+            out.error = file.errorString();
+            file.cancelWriting(); // the target keeps its previous contents
+            return out;
+        }
+        if (file.commit())
+            break;
+        // Only the RENAME is worth another try: a write error or a full disk is not a
+        // moment, and the temporary is gone either way (commit() removes it on failure),
+        // so each attempt starts from the open.
+        if (file.error() != QFileDevice::RenameError || attempt >= kConfigSaveRenameAttempts) {
+            out.error = file.errorString();
+            return out;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(retryMs));
+        retryMs *= 2;
     }
 
     // AFTER the rename, for the reason AtomicJson::writePrivate() records: commit()

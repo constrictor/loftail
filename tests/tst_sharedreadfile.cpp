@@ -20,13 +20,16 @@
 
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QTemporaryDir>
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 #include "BufferedLogSource.h"
 #include "ChainedLogSource.h"
+#include "ConfigFileIO.h"
 #include "RotationFetchOptions.h"
 #include "SharedReadFile.h"
 
@@ -67,6 +70,10 @@ private slots:
     void twoThreadsReadingOneHandleEachGetTheirOwnOffset();
     void twoThreadsReadingOneSourceEachGetTheirOwnBytes();
     void aLogContinuedAcrossTwoRotationsLetsTheWriterRollAndDeleteEachTime();
+
+    // The same sharing rule from the other side: loftail as the WRITER, replacing a file
+    // somebody else has open for a moment (writeConfigFile(), ARCHITECTURE.md §6.8).
+    void aConfigSaveOverAFileSomebodyBrieflyHoldsStillLands();
 
 private:
     QTemporaryDir m_dir;
@@ -368,6 +375,62 @@ void TestSharedReadFile::aLogContinuedAcrossTwoRotationsLetsTheWriterRollAndDele
     }
     QCOMPARE(chain.bytesCopy(0, chain.size()), expected);
     clearRotationTemplates();
+}
+
+void TestSharedReadFile::aConfigSaveOverAFileSomebodyBrieflyHoldsStillLands()
+{
+    // On Windows a save's rename over a file another process has open without
+    // delete-sharing is refused with "Access is denied" — and a virus scanner or an indexer
+    // opening a file just written is the ordinary such process, which is how this surfaced:
+    // tst_configeditor failing on the Windows runner in a different case each time, every
+    // one of them a save or a write that a re-run let through. A QFile is that holder
+    // exactly, its Windows open asking for every sharing bit but DELETE.
+    const QString path = m_dir.filePath(QStringLiteral("held.properties"));
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("a=1\n");
+    }
+
+    // Prove the holder bites before trusting a pass: where a rename over an open file is
+    // simply allowed, there is nothing here to retry and the case says so.
+    {
+        QFile holder(path);
+        QVERIFY(holder.open(QIODevice::ReadOnly));
+        QSaveFile plain(path);
+        QVERIFY(plain.open(QIODevice::WriteOnly));
+        plain.write("a=0\n");
+        if (plain.commit())
+            QSKIP("this platform does not refuse a rename over a file somebody has open");
+        QCOMPARE(plain.error(), QFileDevice::RenameError);
+    }
+
+    // Held for a quarter of the time the retries are given, then let go — from a thread of
+    // its own, because writeConfigFile() waits on the thread that called it.
+    int budgetMs = 0;
+    for (int a = 1, d = kConfigSaveFirstRetryMs; a < kConfigSaveRenameAttempts; ++a, d *= 2)
+        budgetMs += d;
+    QVERIFY2(budgetMs > 0, "a refused rename is not retried at all on this platform");
+    std::atomic<int> held{0}; // 0 waiting, 1 holding, -1 could not open
+    std::thread holder([&path, &held, budgetMs] {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            held = -1;
+            return;
+        }
+        held = 1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(budgetMs / 4));
+    });
+    while (held == 0)
+        std::this_thread::yield();
+    const ConfigWriteResult r = writeConfigFile(path, QByteArrayLiteral("a=2\n"));
+    holder.join();
+    QCOMPARE(held.load(), 1);
+    QVERIFY2(r.ok, qPrintable(r.error));
+
+    QFile back(path);
+    QVERIFY(back.open(QIODevice::ReadOnly));
+    QCOMPARE(back.readAll(), QByteArrayLiteral("a=2\n"));
 }
 
 QTEST_MAIN(TestSharedReadFile)
