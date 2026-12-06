@@ -180,7 +180,16 @@ public:
         QStyleOptionViewItem o(option);
         initStyleOption(&o, index);
         const int lh = lineHeight(o);
-        return {naturalWidth(o, index), 3 * lh + 2 * kLineGap + 2 * kVMargin};
+        // NO WIDTH, the separator's answer above and for the same reason. A non-wrapping
+        // QListView makes a row max(this hint, the viewport) wide, so a row that reported
+        // its natural width — its span line, or its chips — came out WIDER THAN THE LIST
+        // wherever that width was over the viewport's. Everything below elides against
+        // that rect, so the line was then cut off at the viewport's edge with no ellipsis,
+        // and the "a chip that would not fit whole is not drawn" rule was asked about a
+        // right edge nobody can see and drew a chip half. The horizontal scrollbar is off,
+        // so a content width bought nothing; at 0 the row is exactly the viewport's width
+        // and every line elides against what is actually on screen.
+        return {0, 3 * lh + 2 * kLineGap + 2 * kVMargin};
     }
 
     void paint(QPainter *p, const QStyleOptionViewItem &option,
@@ -275,22 +284,6 @@ private:
         QFont bold = o.font;
         bold.setBold(true);
         return qMax(QFontMetrics(o.font).height(), QFontMetrics(bold).height());
-    }
-
-    static int naturalWidth(const QStyleOptionViewItem &o, const QModelIndex &index)
-    {
-        QFont bold = o.font;
-        bold.setBold(true);
-        int w = QFontMetrics(bold).horizontalAdvance(index.data(RunPane::kRunTitleRole).toString());
-        const QFontMetrics fm(o.font);
-        w = qMax(w, fm.horizontalAdvance(index.data(RunPane::kRunTimesRole).toString()));
-        int chips = 0;
-        for (const LevelColumn &l : kLevels) {
-            const int n = index.data(l.role).toInt();
-            if (n > 0)
-                chips += fm.horizontalAdvance(chipText(l.level, n)) + 2 * kChipPadH + kChipGap;
-        }
-        return qMax(w, chips) + 2 * kHMargin;
     }
 
     static void drawCounts(QPainter *p, const QRect &row, const QModelIndex &index,

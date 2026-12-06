@@ -191,6 +191,7 @@ private slots:
     void aRunRowCarriesItsNameItsSpanAndItsCounts();
     void theAllRunsRowSaysWhatItWillShow();
     void aRunRowIsGivenThreeLinesOfHeight();
+    void aRunRowIsNoWiderThanTheListSoItsLinesElide();
     void theCountsAreDrawnInTheDefaultLevelColours();
     void theRowsAlternateInABandThatIsVisibleOnThisTheme();
 };
@@ -783,6 +784,67 @@ void TestRunPane::aRunRowIsGivenThreeLinesOfHeight()
                             .arg(unbound).arg(oneLine)));
 }
 
+void TestRunPane::aRunRowIsNoWiderThanTheListSoItsLinesElide()
+{
+    // The delegate elides its three lines against the row's rect, and a non-wrapping
+    // QListView makes that rect max(the delegate's hint, the viewport) wide — so a hint
+    // carrying the row's NATURAL width made every row whose span line was wider than the
+    // list wider than the list too. Its lines were then cut off at the viewport's edge
+    // with no ellipsis, and a chip could be drawn half, the "not drawn unless it fits
+    // whole" rule having been asked about an edge nobody can see. Only an empty font
+    // database made that happen in the default pane width (a box glyph is a whole em
+    // wide), so the overflow is made here instead, by a font scaled from what was
+    // measured rather than written down — which is what lets this case see it under the
+    // ordinary font as well.
+    if (QFontDatabase::families().isEmpty())
+        QSKIP("no fonts resolvable on this platform");
+
+    Document doc;
+    QTemporaryFile file;
+    QVERIFY2(openLog(doc, file, kNoisyLog), qPrintable(doc.lastError()));
+
+    RunPane pane;
+    pane.setDocument(&doc);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+    pane.resize(360, 700);
+    for (int i = 0; i < 8; ++i)
+        QApplication::processEvents();
+
+    QListWidget *list = runList(pane);
+    QVERIFY(list);
+    // Run 1's span is a range, the longest second line in the list.
+    const QString times =
+        list->item(RunPane::kFirstRunRow + 1)->data(RunPane::kRunTimesRole).toString();
+    const int viewportWidth = list->viewport()->width();
+    const int timesWidth = QFontMetrics(list->font()).horizontalAdvance(times);
+    QVERIFY(viewportWidth > 0 && timesWidth > 0);
+
+    QFont big = list->font();
+    const qreal scale = qMax(2.0, 2.0 * viewportWidth / timesWidth);
+    if (big.pointSizeF() > 0)
+        big.setPointSizeF(big.pointSizeF() * scale);
+    else
+        big.setPixelSize(qRound(big.pixelSize() * scale));
+    list->setFont(big);
+    for (int i = 0; i < 8; ++i)
+        QApplication::processEvents();
+
+    // Or the case tests nothing: a span line that still fits elides nowhere.
+    QVERIFY2(QFontMetrics(list->font()).horizontalAdvance(times) > list->viewport()->width(),
+             qPrintable(QStringLiteral("the span line is %1 px in a %2 px viewport")
+                            .arg(QFontMetrics(list->font()).horizontalAdvance(times))
+                            .arg(list->viewport()->width())));
+
+    for (int row = 0; row < list->count(); ++row) {
+        const QRect r = list->visualItemRect(list->item(row));
+        QVERIFY2(r.left() >= 0 && r.right() < list->viewport()->width(),
+                 qPrintable(QStringLiteral("row %1 spans x %2..%3 in a %4 px viewport")
+                                .arg(row).arg(r.left()).arg(r.right())
+                                .arg(list->viewport()->width())));
+    }
+}
+
 void TestRunPane::theCountsAreDrawnInTheDefaultLevelColours()
 {
     // The claim is a COLOUR, which exists nowhere but in pixels: every widget here holds
@@ -846,7 +908,7 @@ void TestRunPane::theCountsAreDrawnInTheDefaultLevelColours()
 
     for (int row = 0; row < list->count(); ++row)
         QVERIFY2(shot.rect().contains(list->visualItemRect(list->item(row))),
-                 "the list is not tall enough to hold every row it is asked about");
+                 "the list's viewport does not hold every row it is asked about");
 
     // Run 1 has the ERROR and run 2 the FATAL, and neither wears the other's colour —
     // which is what makes this a test of the mapping and not of "something red".
