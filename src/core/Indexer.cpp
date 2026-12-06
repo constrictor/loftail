@@ -203,13 +203,50 @@ bool Indexer::forwardScan(LogSource &source, qint64 startPos, QVector<Record> &r
     // reassigned under one of them (bugs.md 25).
     QByteArray chunk;
 
+    // ROTATION SEGMENTS (LogSegment.h). Snapshotted together with `size` above, because
+    // refreshSize() is the only thing that grows either and it cannot run while this
+    // scan is reading. Each mark is a FILE START inside the joined byte space: the read
+    // window stops at it, so an unterminated last line of the old file is a line of its
+    // own rather than the head of the new file's first one; whatever record is open
+    // there is closed, so no Record spans two files; and the new file's own byte-order
+    // mark, if it has one in this encoding, is stepped over exactly as bomLength() is at
+    // offset 0 — compared as BYTES (invariant #8), never looked for in decoded text.
+    // An empty mark list costs one empty vector and leaves every limit at `size`.
+    const SegmentMarks marks = source.segments();
+    const QByteArray segmentBom = marks.isEmpty() ? QByteArray() : m_decoder.bomBytes();
+    qsizetype nextMark = 0;
+    while (nextMark < marks.size() && marks[nextMark].start < startPos)
+        ++nextMark;
     qint64 pos = startPos;
+    // Enter every mark sitting at `pos`: close the open record and skip the file's BOM.
+    // A loop because two rotations noticed together can leave two marks at one offset.
+    const auto enterMarksAt = [&]() {
+        while (nextMark < marks.size() && marks[nextMark].start <= pos) {
+            if (marks[nextMark].start == pos) {
+                currentRecord = -1;
+                currentIsParsed = false;
+                if (!segmentBom.isEmpty() && pos + segmentBom.size() <= size) {
+                    QByteArray bomInto;
+                    const QByteArrayView head = source.bytes(pos, segmentBom.size(), bomInto);
+                    if (head == QByteArrayView(segmentBom))
+                        pos += segmentBom.size();
+                }
+            }
+            ++nextMark;
+        }
+    };
+    enterMarksAt();
+
     while (pos < size) {
         // Read a window at `pos`, growing it (rare) only when the very first line
         // does not terminate within it — a single line longer than the chunk. No
         // complete line is processed until it terminates, so growing and
         // re-scanning double-processes nothing. `pos` only moves forward (#9).
-        qint64 want = qMin(kChunkBytes, size - pos);
+        //
+        // `limit` is the end of THIS FILE inside the byte space — the next rotation mark,
+        // or the size — and reaching it is an end of file for the line walk below.
+        const qint64 limit = nextMark < marks.size() ? qMin(size, marks[nextMark].start) : size;
+        qint64 want = qMin(kChunkBytes, limit - pos);
         QByteArrayView buf;
         bool atEof = false;
         qsizetype scan = 0;
@@ -218,7 +255,7 @@ bool Indexer::forwardScan(LogSource &source, qint64 startPos, QVector<Record> &r
             buf = source.bytes(pos, want, chunk);
             if (buf.isEmpty())
                 break;
-            atEof = (pos + buf.size() >= size);
+            atEof = (pos + buf.size() >= limit);
 
             scan = 0;
             while (scan < buf.size()) {
@@ -237,15 +274,16 @@ bool Indexer::forwardScan(LogSource &source, qint64 startPos, QVector<Record> &r
 
             // At least one line completed, or we are at EOF, or we have already
             // asked for the whole remaining extent: done reading this window.
-            if (scan > 0 || atEof || want >= size - pos)
+            if (scan > 0 || atEof || want >= limit - pos)
                 break;
-            want = qMin(size - pos, want * 2); // giant line: grow and retry
+            want = qMin(limit - pos, want * 2); // giant line: grow and retry
         }
 
         if (buf.isEmpty() || scan == 0)
             break; // nothing left to make progress on
 
         pos += scan;
+        enterMarksAt();
 
         if (onChunk && !onChunk(pos))
             return false; // cancelled

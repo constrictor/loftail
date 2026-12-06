@@ -55,7 +55,7 @@ target_link_libraries(tst_timestampparser PRIVATE
 add_test(NAME tst_timestampparser COMMAND tst_timestampparser)
 
 # M2a — the spine. All link loftail_core only; none needs a QApplication.
-foreach(unit decoder indexer logmodel)
+foreach(unit decoder indexer logmodel localedateformat)
     qt_add_executable(tst_${unit} tst_${unit}.cpp)
     target_link_libraries(tst_${unit} PRIVATE loftail_core Qt6::Test)
     add_test(NAME tst_${unit} COMMAND tst_${unit})
@@ -205,6 +205,22 @@ qt_add_executable(tst_pathtrouble tst_pathtrouble.cpp)
 target_link_libraries(tst_pathtrouble PRIVATE loftail_core Qt6::Test)
 add_test(NAME tst_pathtrouble COMMAND tst_pathtrouble)
 
+# Continuous rotation's pure half: what a rotated-out log is called, and which of the
+# files that name could be is believed. UNGATED — the template and the overlap rule must
+# answer identically in every build. The recovery case linking the archive target only
+# where it exists is what reaches the libarchive expander; without it the same binary
+# asserts that a compressed rotated file is reported as a gap rather than misread.
+qt_add_executable(tst_rotationscheme tst_rotationscheme.cpp)
+target_link_libraries(tst_rotationscheme PRIVATE loftail_core Qt6::Test)
+add_test(NAME tst_rotationscheme COMMAND tst_rotationscheme)
+
+qt_add_executable(tst_rotationrecovery tst_rotationrecovery.cpp)
+target_link_libraries(tst_rotationrecovery PRIVATE loftail_core Qt6::Test)
+if(LOFTAIL_HAVE_ARCHIVE)
+    target_link_libraries(tst_rotationrecovery PRIVATE ${LOFTAIL_ARCHIVE_TARGET})
+endif()
+add_test(NAME tst_rotationrecovery COMMAND tst_rotationrecovery)
+
 qt_add_executable(tst_restarttarget tst_restarttarget.cpp)
 target_link_libraries(tst_restarttarget PRIVATE loftail_core Qt6::Test)
 add_test(NAME tst_restarttarget COMMAND tst_restarttarget)
@@ -258,6 +274,17 @@ if(NOT WIN32)
     target_link_libraries(tst_discoveredfetcher PRIVATE loftail_core Qt6::Test)
     add_test(NAME tst_discoveredfetcher COMMAND tst_discoveredfetcher)
     set_tests_properties(tst_discoveredfetcher PROPERTIES LABELS threading)
+
+    # A log CONTINUED across a rotation by a spooled fetcher: the telnet console fetcher against
+    # a real telnet server and /bin/sh, the file rotated under it by rename, copy-and-truncate,
+    # to a compressed name, and past where it was read to (SPEC.md §3).
+    qt_add_executable(tst_rotationcontinued tst_rotationcontinued.cpp)
+    target_link_libraries(tst_rotationcontinued PRIVATE loftail_core Qt6::Test)
+    if(LOFTAIL_HAVE_ARCHIVE)
+        target_link_libraries(tst_rotationcontinued PRIVATE ${LOFTAIL_ARCHIVE_TARGET})
+    endif()
+    add_test(NAME tst_rotationcontinued COMMAND tst_rotationcontinued)
+    set_tests_properties(tst_rotationcontinued PROPERTIES LABELS threading)
 endif()
 
 qt_add_executable(tst_serialloginmachine tst_serialloginmachine.cpp)
@@ -361,7 +388,16 @@ set_tests_properties(tst_configsyntax PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=of
 # would actually show up on.
 qt_add_executable(tst_configeditor tst_configeditor.cpp)
 target_link_libraries(tst_configeditor PRIVATE loftail_ui Qt6::Test Qt6::Widgets)
-add_test(NAME tst_configeditor COMMAND tst_configeditor)
+if(WIN32)
+    # On Windows a test's output never reaches ctest, and this suite fails there only
+    # in ctest's own run: every rerun after the failure passes, so a report taken from
+    # a rerun names nothing. The run ctest makes writes one of its own as well, and the
+    # Windows CI step prints it. Several -o loggers are allowed; stdout is unchanged.
+    add_test(NAME tst_configeditor COMMAND tst_configeditor
+        -o "$<TARGET_FILE_DIR:tst_configeditor>/tst_configeditor.report.txt,txt" -o -,txt)
+else()
+    add_test(NAME tst_configeditor COMMAND tst_configeditor)
+endif()
 set_tests_properties(tst_configeditor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # M11 — the spooled source: the committed-size clamp that stands in for a lock
@@ -610,6 +646,18 @@ if(NOT WIN32)
     qt_add_executable(tst_tail tst_tail.cpp)
     target_link_libraries(tst_tail PRIVATE loftail_core Qt6::Test)
     add_test(NAME tst_tail COMMAND tst_tail)
+
+    # A LOCAL log continued across its rotations (ChainedLogSource): renamed, renamed with
+    # the new file late, copied and truncated, copied to a compressed name, and truncated
+    # with nothing to recover from. A binary of its own so that tst_tail stays UNALTERED,
+    # which is the evidence a log with no scheme behaves as it always has. POSIX for
+    # tst_tail's reason; it also reads /proc to see that a rotated-out file is let go.
+    qt_add_executable(tst_localrotation tst_localrotation.cpp)
+    target_link_libraries(tst_localrotation PRIVATE loftail_core Qt6::Test)
+    if(LOFTAIL_HAVE_ARCHIVE)
+        target_link_libraries(tst_localrotation PRIVATE ${LOFTAIL_ARCHIVE_TARGET})
+    endif()
+    add_test(NAME tst_localrotation COMMAND tst_localrotation)
 
     # M13 — a log that is not there: opening a path before it exists, a log deleted
     # while open, and the grace period that keeps a rotation from flashing an empty

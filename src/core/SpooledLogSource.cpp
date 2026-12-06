@@ -73,6 +73,7 @@ std::unique_ptr<SpooledLogSource> SpooledLogSource::open(std::shared_ptr<SourceS
     const FetchStatus status = src->m_spool->status();
     src->adoptGeneration(status.generation);
     src->m_size = qMin(src->m_inner ? src->m_inner->size() : 0, status.committedSize);
+    src->latchSegments(status);
     // A fresh source starts clean even when it adopts a generation the fetcher
     // reached by rotating: this IS the rescan that rotation asked for.
     src->m_truncated = false;
@@ -233,7 +234,22 @@ qint64 SpooledLogSource::refreshSize()
     if (visible < m_size)
         m_truncated = true; // defensive: within a generation, committed only grows
     m_size = visible;
+    latchSegments(status);
     return m_size;
+}
+
+void SpooledLogSource::latchSegments(const FetchStatus &status)
+{
+    // Only the marks the visible size has reached. A mark is published before the first
+    // byte after it is committed, so one at exactly m_size is a new file with nothing in
+    // it yet — included, and harmless: the Indexer's window stops at it either way. One
+    // past m_size cannot happen, and is dropped rather than handed to a scan that has not
+    // latched the bytes in front of it.
+    SegmentMarks marks;
+    for (const SegmentMark &m : status.segments)
+        if (m.start <= m_size)
+            marks.append(m);
+    m_segments = marks;
 }
 
 QByteArrayView SpooledLogSource::bytes(qint64 offset, qint64 length, QByteArray &into)

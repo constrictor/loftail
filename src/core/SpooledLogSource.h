@@ -68,6 +68,9 @@ public:
     bool notReadyYet() const override;
     bool isDelivering() const override;
     bool isComplete() const override;
+    // Latched in refreshSize() — LogSource::segments()'s rule — from the fetcher's
+    // published marks, never read live off the fetcher.
+    SegmentMarks segments() const override { return m_segments; }
 
     // The fetcher's view of the world, for the status bar: connecting, priming,
     // live, or failing (and why). Not used for any correctness decision here.
@@ -78,12 +81,14 @@ public:
 private:
     SpooledLogSource() = default;
     void adoptGeneration(quint64 generation);
+    void latchSegments(const FetchStatus &status);
 
     std::shared_ptr<SourceSpool> m_spool;
     std::unique_ptr<LogSource>   m_inner;      // a local source over the spool file
     qint64                       m_size = 0;   // committed bytes, never the raw file
     quint64                      m_generation = 0;
     bool                         m_truncated = false;
+    SegmentMarks                 m_segments;
 };
 
 // A one-line, user-facing description of what a source is doing, or an EMPTY string

@@ -27,6 +27,7 @@ QT_BEGIN_NAMESPACE
 class QCheckBox;
 class QComboBox;
 class QLineEdit;
+class QLabel;
 class QPlainTextEdit;
 QT_END_NAMESPACE
 
@@ -37,8 +38,9 @@ class FormatEditor;
 // Everything one node of the settings tree holds, on one page (SPEC.md §4): the format
 // (through the existing FormatEditor — pattern, encoding, source zone, live preview and
 // Detect), the run-start pattern and its two flags, how timestamps are displayed, the
-// wrap mode a new view of the log starts in, where the log's config file is, and the
-// script that restarts the application writing it.
+// wrap mode a new view of the log starts in, where the log's config file is, the
+// script that restarts the application writing it, the serial preset, and what the log
+// is called once it has been rotated out.
 //
 // A wrapper rather than more controls inside FormatEditor. That class's contract is that
 // a trip through it cannot reset a choice made elsewhere, so it stashes the fields it
@@ -72,16 +74,22 @@ private:
     // Rebuilt rather than cached: the presets live in their own file, which the Serial Settings
     // dialog rewrites while this combo is on screen.
     void refreshSerialPresets();
+    // The sentence under the Rotation combo: what the typed template finds, or why it
+    // finds nothing.
+    void updateRotationNote();
 
     FormatEditor *m_format = nullptr;
     QLineEdit    *m_runStart = nullptr;
     QCheckBox    *m_runRegex = nullptr;
     QCheckBox    *m_runCase = nullptr;
     QComboBox    *m_timeDisplay = nullptr;
+    QComboBox    *m_dateStyle = nullptr;
     QComboBox    *m_wrap = nullptr;
     QLineEdit    *m_configPath = nullptr;
     QPlainTextEdit *m_restartScript = nullptr;
     QComboBox      *m_serialProfile = nullptr;
+    QComboBox      *m_rotation = nullptr;
+    QLabel         *m_rotationNote = nullptr;
 };
 
 } // namespace loftail

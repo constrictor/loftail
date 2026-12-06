@@ -41,6 +41,7 @@
 #include <QKeyEvent>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QDateTime>
 #include <QPainter>
 #include <QPen>
 #include <QPaintEvent>
@@ -1497,6 +1498,7 @@ void LogView::paintEvent(QPaintEvent *event)
 {
     QPainter p(viewport());
     paintRecords(p, event);
+    paintRotationDividers(p);
     paintFlash(p);
 }
 
@@ -2071,6 +2073,87 @@ QRect LogView::flashRect() const
     return QRect(0, int(y0 * lh), viewport()->width(), int((y1 - y0) * lh));
 }
 
+QList<LogView::RotationDivider> LogView::rotationDividers() const
+{
+    QList<RotationDivider> out;
+    if (m_role != Role::Main || !m_document || !m_model)
+        return out;
+    const LogSource *src = m_document->source();
+    if (!src)
+        return out;
+    const SegmentMarks marks = src->segments();
+    const int n = recordCount();
+    if (marks.isEmpty() || n == 0)
+        return out;
+    const RecordIndex &all = m_document->index();
+    const auto offsetOf = [&](int viewRow) -> qint64 {
+        const int ordinal = m_model->sourceRow(viewRow);
+        return (ordinal >= 0 && ordinal < all.records.size()) ? all.records.at(ordinal).offset
+                                                               : -1;
+    };
+
+    const int lh = qMax(1, lineHeight());
+    const qint64 top = verticalScrollBar()->value();
+    const qint64 bottom = top + viewport()->height() / lh + 1;
+    int r = mapRecordAtLine(top);
+    if (r < 0)
+        return out;
+    qint64 prev = r > 0 ? offsetOf(r - 1) : -1;
+    for (; r < n; ++r) {
+        const qint64 line = mapLineOfRecord(r);
+        if (line > bottom)
+            break;
+        const qint64 offset = offsetOf(r);
+        // The LAST mark this record is at or past and its predecessor was before: two
+        // rotations with nothing visible between them are one rule, the later of the two.
+        const auto past = std::upper_bound(marks.cbegin(), marks.cend(), offset,
+                                           [](qint64 o, const SegmentMark &m) {
+                                               return o < m.start;
+                                           });
+        if (past != marks.cbegin()) {
+            const SegmentMark &m = *(past - 1);
+            if (m.start > prev && line >= top)
+                out.append(RotationDivider{int((line - top) * lh), m});
+        }
+        prev = offset;
+    }
+    return out;
+}
+
+void LogView::paintRotationDividers(QPainter &p)
+{
+    const QList<RotationDivider> dividers = rotationDividers();
+    if (dividers.isEmpty())
+        return;
+    p.save();
+    for (const RotationDivider &d : dividers) {
+        // A continued join is a quiet rule; a GAP — lines between the two files that could
+        // not be read — is drawn in the warning colour and dashed, so a reader scrolling past
+        // can tell "nothing is missing here" from "something is" without hovering.
+        const bool gap = d.mark.kind == SegmentMark::Kind::Gap;
+        QPen pen(gap ? warningColor(palette()) : mutedColor(palette()), 2,
+                 gap ? Qt::DashLine : Qt::SolidLine);
+        p.setPen(pen);
+        p.drawLine(0, d.y + 1, viewport()->width(), d.y + 1);
+    }
+    p.restore();
+}
+
+QString LogView::rotationDividerTip(int y) const
+{
+    for (const RotationDivider &d : rotationDividers()) {
+        if (qAbs(y - d.y) > 3)
+            continue;
+        const QString when = QDateTime::fromMSecsSinceEpoch(d.mark.whenMs)
+                                 .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        return d.mark.kind == SegmentMark::Kind::Gap
+            ? tr("Rotated at %1 — the old file's last lines could not be found, so some may "
+                 "be missing here").arg(when)
+            : tr("Rotated at %1 — continued from the new file").arg(when);
+    }
+    return {};
+}
+
 void LogView::paintFlash(QPainter &p)
 {
     const QRect band = flashRect();
@@ -2454,7 +2537,9 @@ bool LogView::viewportEvent(QEvent *event)
 {
     if (event->type() == QEvent::ToolTip) {
         const auto *help = static_cast<QHelpEvent *>(event);
-        const QString text = truncatedCellText(help->pos());
+        QString text = rotationDividerTip(help->pos().y());
+        if (text.isEmpty())
+            text = truncatedCellText(help->pos());
         // Answered either way — hiding is as much of an answer as showing, and letting
         // an unanswered help event travel up the parents would hand the cursor whatever
         // tooltip the surrounding widget carries.

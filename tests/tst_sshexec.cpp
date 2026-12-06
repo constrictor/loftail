@@ -18,6 +18,7 @@
 
 #include <QtTest>
 
+#include <QElapsedTimer>
 #include <QProcess>
 
 #include "SshExecCommands.h"
@@ -59,6 +60,20 @@ private:
         return sh.readAllStandardOutput();
     }
 
+    // What a streaming read delivers once SshSession has taken its first line off: the
+    // command announces its own PID before the file (bugs.md 61), so every assertion about
+    // the BYTES goes through here — and the line has to be a PID, or a reader that strips
+    // it is stripping something else.
+    static QByteArray runStream(const QString &path, qint64 offset)
+    {
+        const QByteArray out = runSh(streamReadCommand(path, offset));
+        const qsizetype nl = out.indexOf('\n');
+        bool ok = false;
+        if (nl <= 0 || out.left(nl).toLongLong(&ok) <= 0 || !ok)
+            return QByteArrayLiteral("<the stream did not begin with a PID line>");
+        return out.mid(nl + 1);
+    }
+
     QString write(const QString &name, const QByteArray &bytes)
     {
         const QString path = m_dir.filePath(name);
@@ -87,6 +102,7 @@ private slots:
     void theStreamingReadStartsAtTheSameByteAsTheBoundedOne();
     void theStreamingReadIsNotBoundedByAnyLength();
     void theStreamingReadSurvivesAPercentInThePath();
+    void theStreamAnnouncesThePidOfItsOwnTailAndKillEndsIt();
     void statOutputParsingRejectsRubbish();
     void lsReportsTheSizeOfARegularFile();
     void lsFollowsASymlinkToTheLog();
@@ -105,6 +121,12 @@ private slots:
     void theTroubleCommandTellsMissingFromDeniedFromNoFolder();
     void aHostileConfigPathCannotRunAnything();
     void theProbeReportsWhichToolsExist();
+
+    // Continuous rotation: reading the file a log was rotated to, and listing the folder it
+    // may have been moved into. Both reach a shell with a path somebody else chose.
+    void aSiblingReadTellsAMissingFileFromAnEmptyOne();
+    void aDirectoryListingNamesEveryEntryAndNothingElse();
+    void aHostileRotatedNameCannotRunAnything();
 
     // M23 — the restart script. The one command loftail builds whose payload is CODE
     // rather than data, so the whole of what these pin is the asymmetry: the values are
@@ -251,7 +273,7 @@ void TestSshExec::theStreamingReadStartsAtTheSameByteAsTheBoundedOne()
                                 qint64(4095)}) {
         for (const qint64 length : {qint64(1), qint64(7), qint64(300)}) {
             const QByteArray bounded = runSh(readCommand(path, offset, length));
-            const QByteArray streamed = runSh(streamReadCommand(path, offset));
+            const QByteArray streamed = runStream(path, offset);
             QCOMPARE(bounded, content.mid(int(offset), int(length)));
             QCOMPARE(streamed.left(int(length)), bounded);
             // And the rest of it is the rest of the file, in order.
@@ -261,8 +283,8 @@ void TestSshExec::theStreamingReadStartsAtTheSameByteAsTheBoundedOne()
 
     // Asking past the end yields nothing rather than an error, exactly as the bounded
     // command does — which is the EOF a tailing caller sees on a log that has not grown.
-    QCOMPARE(runSh(streamReadCommand(path, content.size())), QByteArray());
-    QCOMPARE(runSh(streamReadCommand(path, content.size() + 1000)), QByteArray());
+    QCOMPARE(runStream(path, content.size()), QByteArray());
+    QCOMPARE(runStream(path, content.size() + 1000), QByteArray());
 }
 
 void TestSshExec::theStreamingReadIsNotBoundedByAnyLength()
@@ -289,7 +311,7 @@ void TestSshExec::theStreamingReadIsNotBoundedByAnyLength()
     const QString path = write(QStringLiteral("big.log"), content);
     QVERIFY(!path.isEmpty());
 
-    const QByteArray whole = runSh(streamReadCommand(path, 0));
+    const QByteArray whole = runStream(path, 0);
     QCOMPARE(whole.size(), content.size());
     QCOMPARE(whole, content);
     QVERIFY2(whole.size() > kSshFetchChunkBytes,
@@ -298,7 +320,7 @@ void TestSshExec::theStreamingReadIsNotBoundedByAnyLength()
     // And from a mid-file offset, which is where a catch-up actually starts: the prime has
     // already taken the head of the log through the same command.
     const qint64 from = kSshFetchChunkBytes / 2;
-    QCOMPARE(runSh(streamReadCommand(path, from)), content.mid(int(from)));
+    QCOMPARE(runStream(path, from), content.mid(int(from)));
 }
 
 void TestSshExec::theStreamingReadSurvivesAPercentInThePath()
@@ -313,9 +335,69 @@ void TestSshExec::theStreamingReadSurvivesAPercentInThePath()
                                QByteArrayLiteral("0123456789"));
     QVERIFY(!path.isEmpty());
 
-    QCOMPARE(runSh(streamReadCommand(path, 0)), QByteArray("0123456789"));
-    QCOMPARE(runSh(streamReadCommand(path, 4)), QByteArray("456789"));
+    QCOMPARE(runStream(path, 0), QByteArray("0123456789"));
+    QCOMPARE(runStream(path, 4), QByteArray("456789"));
     QVERIFY(streamReadCommand(path, 4).contains(QStringLiteral("s-%1-%2.log")));
+}
+
+void TestSshExec::theStreamAnnouncesThePidOfItsOwnTailAndKillEndsIt()
+{
+    if (!haveShell())
+        QSKIP("no /bin/sh");
+    // bugs.md 61. Closing an SSH channel does not end the process behind it on Dropbear,
+    // so a stream given up on mid-file is ended BY NAME: the command prints `$$` and then
+    // `exec`s the `tail` into that very process, and SshSession runs killCommand() on the
+    // number. Both halves are only worth anything if the number is the `tail`'s — the
+    // shell's PID with the `exec` dropped would be a process that has already exited, and
+    // the kill would land on nothing while the `tail` slept on.
+    //
+    // A FIFO WITH NO WRITER is the fixture because it is a `tail` that never finishes on
+    // its own, which is the state being ended: a regular file would be read to its end and
+    // the process would exit whether or not the kill did anything.
+    const QString fifo = m_dir.filePath(QStringLiteral("never-written.fifo"));
+    int code = -1;
+    runSh(QStringLiteral("mkfifo %1").arg(shellQuote(fifo)), &code);
+    if (code != 0)
+        QSKIP("no mkfifo here");
+
+    QProcess sh;
+    sh.start(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), streamReadCommand(fifo, 0)});
+    QVERIFY(sh.waitForStarted(5000));
+    QByteArray first;
+    QElapsedTimer clock;
+    clock.start();
+    while (!first.contains('\n') && clock.elapsed() < 5000) {
+        sh.waitForReadyRead(200);
+        first += sh.readAllStandardOutput();
+    }
+    QVERIFY2(first.endsWith('\n'), "the stream printed no PID line");
+    bool ok = false;
+    const qint64 pid = first.trimmed().toLongLong(&ok);
+    QVERIFY(ok && pid > 0);
+    // The number is the process QProcess started: `sh -c` was replaced, not forked from.
+    QCOMPARE(pid, qint64(sh.processId()));
+
+    // And it IS the `tail`, where the kernel will say so. Polled, because the line is
+    // printed BEFORE the `exec` — the shell has said its number and may not yet have
+    // become the `tail` when the line arrives.
+    const QString procPath = QStringLiteral("/proc/%1/cmdline").arg(pid);
+    if (QFileInfo::exists(procPath)) {
+        const auto isTail = [&] {
+            QFile cmdline(procPath);
+            return cmdline.open(QIODevice::ReadOnly) && cmdline.readAll().startsWith("tail");
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(isTail(), "the announced PID never became the tail", 5000);
+    }
+
+    // Still running — nothing has written to the FIFO — until it is killed.
+    QVERIFY(!sh.waitForFinished(300));
+    runSh(killCommand(pid), &code);
+    QCOMPARE(code, 0);
+    QVERIFY2(sh.waitForFinished(5000), "killCommand() did not end the streaming tail");
+
+    // A process that has already gone is not an error worth reporting: the outcome is the
+    // one wanted, and the stderr complaint is dropped.
+    QCOMPARE(runSh(killCommand(pid)), QByteArray());
 }
 
 void TestSshExec::statOutputParsingRejectsRubbish()
@@ -805,6 +887,63 @@ void TestSshExec::aHostileConfigPathCannotRunAnything()
     QVERIFY(exists);
 }
 
+
+void TestSshExec::aSiblingReadTellsAMissingFileFromAnEmptyOne()
+{
+    if (!haveShell())
+        QSKIP("no /bin/sh");
+    const QString full = write(QStringLiteral("app.log.1"), QByteArray("0123456789"));
+    const QString empty = write(QStringLiteral("empty.log.1"), QByteArray());
+
+    int code = -1;
+    QCOMPARE(runSh(siblingReadCommand(full, 3, 4), &code), QByteArray("3456"));
+    QCOMPARE(code, 0);
+    // Past its end: fewer bytes, still a success — the remainder of a rotated file is
+    // whatever it holds, and the caller reads its length off what came back.
+    QCOMPARE(runSh(siblingReadCommand(full, 8, 100), &code), QByteArray("89"));
+    QCOMPARE(code, 0);
+    // EMPTY and MISSING print the same nothing, and only the exit status tells them apart:
+    // a missing candidate sends the caller on to the next one, an empty one is an answer.
+    QCOMPARE(runSh(siblingReadCommand(empty, 0, 10), &code), QByteArray());
+    QCOMPARE(code, 0);
+    QCOMPARE(runSh(siblingReadCommand(m_dir.filePath(QStringLiteral("nope.1")), 0, 10), &code),
+             QByteArray());
+    QCOMPARE(code, 3);
+}
+
+void TestSshExec::aDirectoryListingNamesEveryEntryAndNothingElse()
+{
+    if (!haveShell())
+        QSKIP("no /bin/sh");
+    const QString dir = m_dir.filePath(QStringLiteral("rotated"));
+    QVERIFY(QDir().mkpath(dir));
+    for (const QString &name : {QStringLiteral("app.log"), QStringLiteral("app.log.2026-07-21"),
+                                QStringLiteral(".hidden"), QStringLiteral("with space.gz")}) {
+        QFile f(dir + u'/' + name);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+    }
+    int code = -1;
+    QStringList names = parseListDirOutput(runSh(listDirCommand(dir), &code));
+    QCOMPARE(code, 0);
+    names.sort();
+    QCOMPARE(names, QStringList({QStringLiteral(".hidden"), QStringLiteral("app.log"),
+                                 QStringLiteral("app.log.2026-07-21"),
+                                 QStringLiteral("with space.gz")}));
+    // A CR from a console line discipline is not part of a name.
+    QCOMPARE(parseListDirOutput("a.log\r\nb.log\r\n"),
+             QStringList({QStringLiteral("a.log"), QStringLiteral("b.log")}));
+}
+
+void TestSshExec::aHostileRotatedNameCannotRunAnything()
+{
+    if (!haveShell())
+        QSKIP("no /bin/sh");
+    const QString canary = m_dir.filePath(QStringLiteral("rotation-canary"));
+    const QString hostile = m_dir.filePath(QStringLiteral("x'; touch %1; echo '").arg(canary));
+    runSh(siblingReadCommand(hostile, 0, 10));
+    runSh(listDirCommand(hostile));
+    QVERIFY(!QFileInfo::exists(canary));
+}
 
 void TestSshExec::aRestartScriptRunsAsAWholeWithItsVariablesExported()
 {

@@ -25,6 +25,7 @@
 #include "SerialDevices.h"
 #include "SerialProfileStore.h"
 #include "LogFileStore.h"
+#include "LogSegment.h"
 #include "LogSettingsStore.h"
 #include "LogView.h"
 #include "RestartTarget.h" // std::optional<RestartTarget> needs it complete
@@ -373,6 +374,12 @@ private:
     // openFile()'s single funnel, which is what keeps a command line, a recent-files entry and a
     // restored session from silently getting the defaults.
     void primeSerialProfile(const RemoteLocation &location);
+    // Carry the log's Rotation template to whatever follows it — the address-keyed store a
+    // spooled log's fetcher re-reads every poll, or the Document of a local log. From the
+    // open funnel, after Preferences, and from Apply to current file, so a template edited
+    // on an open log is in force at its next rotation.
+    void primeRotation(const QString &path);
+    void reprimeRotations();
     // A discovered log's poll, tail-start, compression and console preset, from its TYPE.
     void primeDiscoveredRemote(const RemoteLocation &location);
     // File ▸ Remote Parameters (M28).
@@ -392,8 +399,10 @@ private:
     // Apply a mode to the ACTIVE file, routed through applySettings so it persists
     // exactly like a dialog change would.
     void setTimeDisplay(TimeDisplay mode);
-    // Point the checkmark at the active file's mode. The mode is per file, so this
-    // runs on every active-document change as well as on every menu popup.
+    // The same, for which format the wall-clock modes render in (DateStyle).
+    void setDateStyle(DateStyle style);
+    // Point the checkmarks at the active file's mode and date style. Both are per file,
+    // so this runs on every active-document change as well as on every menu popup.
     void updateTimeDisplayActions();
     void refreshRecentFilesMenu();
     void rememberRecentFile(const QString &path);
@@ -525,6 +534,7 @@ private:
     // Say that the log on screen was replaced or truncated behind us and re-read
     // (SPEC.md §3). The reload itself is unchanged; this is the sentence it lacked.
     void announceReload(ReloadCause cause, const QString &path);
+    void announceRotationContinued(const SegmentMark &mark, const QString &path);
 
     // Open `path` under `settings`. When the pattern matches no sample record,
     // Preferences is offered first (SPEC.md §4) — there is deliberately no way in for a
@@ -871,10 +881,14 @@ private:
     QAction *m_reconnectAction = nullptr;
     QAction *m_reloadAction = nullptr;
     QAction *m_followAction = nullptr; // View ▸ Follow Tail (return-to-bottom, M6)
-    // The timestamp-column header submenu and its five exclusive actions, indexed by
-    // TimeDisplay. Owned by the window (see buildTimeDisplayMenu).
+    // The timestamp-column header submenu and its six exclusive mode actions, indexed by
+    // TimeDisplay, then its two exclusive date-style actions, indexed by DateStyle. Owned
+    // by the window (see buildTimeDisplayMenu). Both arrays are FIXED and indexed by
+    // int(enum): a value added to either enum without growing its array writes past the
+    // end.
     QMenu   *m_timeDisplayMenu = nullptr;
     QAction *m_timeDisplayActions[6] = {};
+    QAction *m_dateStyleActions[2] = {};
     // Column widths, offered on the same header menu (see buildColumnWidthActions).
     QAction *m_fitColumnsAction = nullptr;
     QAction *m_resetColumnWidthsAction = nullptr;

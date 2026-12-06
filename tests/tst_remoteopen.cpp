@@ -34,6 +34,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QStatusBar>
 #include <QTimer>
 
 #include "DiscoveryBrowser.h"
@@ -49,6 +50,8 @@
 #include "OpenRemoteDialog.h"
 #include "RecentRemotes.h"
 #include "RemoteLocation.h"
+#include "RotationFetchOptions.h"
+#include "UiColors.h"
 #include "SessionStore.h"
 
 using namespace loftail;
@@ -179,6 +182,9 @@ private slots:
     void aDisconnectKeepsTheRecordsAndSaysSoBesideThem();
     void aSavedHostNamesTheTabRatherThanItsAddress();
     void aDiscoveredTabKeepsItsTypeWatchedUntilItCloses();
+    void aContinuedRotationKeepsTheRecordsAndMarksWhereItJoined();
+    void aGapIsDrawnApartFromAContinuedJoin();
+    void reloadingALogContinuedAcrossRotationsStartsItFresh();
 };
 
 void TestRemoteOpen::opensARemoteUrlAsATab()
@@ -826,6 +832,128 @@ void TestRemoteOpen::aDiscoveredTabKeepsItsTypeWatchedUntilItCloses()
 
     setDiscoveryBrowserFactory(nullptr);
     QVERIFY(store.replaceTypes({})); // inside the farm's test mode, where it was written
+}
+
+// A ROTATION CONTINUED rather than re-read (SPEC.md §3): the records the log already had stay
+// where they were, the old file's unread line and then the new file's follow them, a rule is
+// drawn where the new file begins, and the reader is told — none of which a rotation under a
+// log with no scheme does. The fetcher's half of this is tst_rotationcontinued; this is what
+// the window makes of the marks it publishes.
+void TestRemoteOpen::aContinuedRotationKeepsTheRecordsAndMarksWhereItJoined()
+{
+    FakeRemoteFarm farm;
+    auto remote = farm.at(url());
+    remote->setInitialContent(sampleLog());
+
+    MainWindow window;
+    window.resize(1000, 600);
+    window.show();
+    window.openFile(url(), QString::fromLatin1(kPattern));
+    settle();
+
+    auto *view = window.findChild<LogView *>(QStringLiteral("logView"));
+    QVERIFY(view);
+    QCOMPARE(view->recordCount(), 2);
+    QVERIFY(view->rotationDividers().isEmpty());
+
+    remote->rotateContinued("2026-07-21 00:00:03,000 [t0] INFO  logger.a - third\n",
+                            "2026-07-21 00:00:04,000 [t0] INFO  logger.a - fourth\n");
+    QTRY_COMPARE_WITH_TIMEOUT(view->recordCount(), 4, 5000);
+
+    // Nothing was re-read: no generation moved, so every record the reader had is still the
+    // same record, in the same place.
+    QCOMPARE(remote->status().generation, quint64(1));
+
+    // The rule sits over the first record of the NEW file — the fourth — and nowhere else.
+    QTRY_COMPARE_WITH_TIMEOUT(view->rotationDividers().size(), 1, 5000);
+    const LogView::RotationDivider d = view->rotationDividers().first();
+    QCOMPARE(d.y, 3 * view->lineHeight());
+    QCOMPARE(d.mark.kind, SegmentMark::Kind::Continued);
+
+    // And it is DRAWN: no assertion about a list of dividers can tell a painted rule from
+    // one that was only computed. Read off the right-hand edge, which no short record's text
+    // reaches.
+    const QImage shot = view->viewport()->grab().toImage();
+    const int x = shot.width() - 3;
+    // Within one step of eight bits: the colour is computed in floating point and the image
+    // holds a byte per channel.
+    const QColor rule = mutedColor(view->palette());
+    const auto isRule = [&rule](const QColor &c) {
+        return qAbs(c.red() - rule.red()) <= 1 && qAbs(c.green() - rule.green()) <= 1
+            && qAbs(c.blue() - rule.blue()) <= 1;
+    };
+    bool drawn = false;
+    for (int y = qMax(0, d.y - 1); y <= qMin(shot.height() - 1, d.y + 3); ++y)
+        drawn = drawn || isRule(shot.pixelColor(x, y));
+    QVERIFY2(drawn, "no rule was painted where the rotation joined");
+    bool elsewhere = false;
+    for (int y = 0; y < d.y - 4 && y < shot.height(); ++y)
+        elsewhere = elsewhere || isRule(shot.pixelColor(x, y));
+    QVERIFY2(!elsewhere, "a rule was painted where nothing joined");
+
+    // Said once, in words of its own: "reloaded" would claim the records went and came back.
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("rotated")),
+             qPrintable(window.statusBar()->currentMessage()));
+    QVERIFY(!window.statusBar()->currentMessage().contains(QStringLiteral("reloaded")));
+}
+
+void TestRemoteOpen::aGapIsDrawnApartFromAContinuedJoin()
+{
+    FakeRemoteFarm farm;
+    auto remote = farm.at(url());
+    remote->setInitialContent(sampleLog());
+
+    MainWindow window;
+    window.resize(1000, 600);
+    window.show();
+    window.openFile(url(), QString::fromLatin1(kPattern));
+    settle();
+    auto *view = window.findChild<LogView *>(QStringLiteral("logView"));
+    QVERIFY(view);
+
+    remote->rotateContinued(QByteArray(), "2026-07-21 00:00:04,000 [t0] INFO  logger.a - next\n",
+                            /*gap=*/true);
+    QTRY_COMPARE_WITH_TIMEOUT(view->rotationDividers().size(), 1, 5000);
+    QCOMPARE(view->rotationDividers().first().mark.kind, SegmentMark::Kind::Gap);
+    QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("missing")));
+
+    // Drawn in the warning colour, which a continued join never is.
+    const LogView::RotationDivider d = view->rotationDividers().first();
+    const QImage shot = view->viewport()->grab().toImage();
+    const QColor warn = warningColor(view->palette());
+    bool drawn = false;
+    for (int x = 0; x < shot.width() && !drawn; ++x)
+        for (int y = qMax(0, d.y - 1); y <= qMin(shot.height() - 1, d.y + 3); ++y)
+            drawn = drawn || (qAbs(shot.pixelColor(x, y).red() - warn.red()) <= 1
+                              && qAbs(shot.pixelColor(x, y).green() - warn.green()) <= 1
+                              && qAbs(shot.pixelColor(x, y).blue() - warn.blue()) <= 1);
+    QVERIFY2(drawn, "a gap was not drawn in the warning colour");
+}
+
+// RELOAD STARTS FRESH for a log continued across rotations: it asks the transport for a new
+// generation rather than re-reading the spool, which would hand back every rotation the
+// reload is for getting rid of. Under no scheme it re-reads, as it always has.
+void TestRemoteOpen::reloadingALogContinuedAcrossRotationsStartsItFresh()
+{
+    FakeRemoteFarm farm;
+    auto remote = farm.at(url());
+    remote->setInitialContent(sampleLog());
+
+    MainWindow window;
+    window.openFile(url(), QString::fromLatin1(kPattern));
+    settle();
+    auto *reload = window.findChild<QAction *>(QStringLiteral("reloadAction"));
+    QVERIFY(reload);
+
+    reload->trigger();
+    settle(200);
+    QCOMPARE(remote->freshCount(), 0);
+
+    // AFTER the open, which primes the log's own setting — none — over anything set before.
+    setRotationTemplate(url(), QStringLiteral("{name}.1"));
+    reload->trigger();
+    QCOMPARE(remote->freshCount(), 1);
+    clearRotationTemplates();
 }
 
 int main(int argc, char *argv[])

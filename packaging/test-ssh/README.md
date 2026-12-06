@@ -27,7 +27,7 @@ written.
 `--keep` leaves the containers and the scratch home up afterwards, and prints the one
 command that reaches a server with the run's own identity.
 
-## Six servers, because the interesting code is in the fallbacks
+## Seven servers, because the interesting code is in the fallbacks
 
 | Container | Image | Reaches |
 | --- | --- | --- |
@@ -37,6 +37,7 @@ command that reaches a server with the run's own identity.
 | `loftail-sshd-blackhole` | same image, `Subsystem sftp /bin/cat` | the twenty seconds `Need::ExecOnly` saves — a server that ACCEPTS the channel and answers nothing |
 | `loftail-sshd-badkey` | same image, key-only, handed somebody else's key | a rebooting host whose `authorized_keys` is not readable yet: `Failure::NeedsPerson`, and therefore `ReconnectGrace` |
 | `loftail-sshd-nosize` | same image, no `stat`, no `ls` | a log past the `wc` ceiling, where `wc -c` is the only size rung there is |
+| `loftail-sshd-dropbear` | Alpine, **Dropbear**, no sftp-server | the exec transport on the daemon most embedded images ship — which does not end a channel's process when the client closes the channel |
 
 A stock sshd reaches none of the second or third column. The exec transport is entered
 only when `libssh2_sftp_init()` fails, and nothing a *client* can do makes it fail
@@ -57,10 +58,17 @@ silent against the first three, and none is reachable by any gesture a client ca
   host that also offers passwords recovered on its own.
 * `nosize` — a log past `kWcSettleCeiling` on a server with no other rung was reported
   as "it is missing, or the account cannot read it", and waited for for ever.
+* `dropbear` — the exec transport's streaming read dropped a stream by closing its
+  channel, on the belief that the server would close the pipe and the `tail` would die of
+  SIGPIPE. OpenSSH does; Dropbear keeps a session channel open until its process exits,
+  so every stream given up on mid-file — one per stall probe, every thirty seconds on an
+  idle log — left a `tail -c +1` sleeping on the device for the life of the connection
+  (`bugs.md` 61). It has its own image and entrypoint because the difference is in the
+  daemon rather than in the userland, and every other server here is OpenSSH.
 
 ## Three design decisions that are easy to undo
 
-**The server is stripped at run time, not at build time.** One image is five of the six
+**The server is stripped at run time, not at build time.** One image is five of the seven
 servers, because `LOFTAIL_WITH_SFTP`, `LOFTAIL_WITH_STAT`, `LOFTAIL_WITH_LS` and
 `LOFTAIL_SFTP_BLACKHOLE` decide what the entrypoint writes and what it deletes. Bake any
 of it in and the servers drift.
@@ -94,7 +102,7 @@ host key would arrive owned by the host's uid, which sshd refuses to use.
 
 **Each run names the functions that must have PASSED.** Every case in `tst_sshlive` is
 gated on something about the server, and a `QSKIP` is a zero exit status — so the exit
-code alone would go green against six servers that refuse every connection. That check
+code alone would go green against seven servers that refuse every connection. That check
 is the harness's real content; without it a broken fixture is a green job.
 
 ## What it still does not cover

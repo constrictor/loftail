@@ -350,6 +350,8 @@ void TstSchema::theV1LogSettingsFileStillReadsAsItsAuthorMeantIt()
     QCOMPARE(d.wrapMode, WrapMode::AlwaysOn);
     QCOMPARE(d.configPath, QStringLiteral("../conf/log4cplus.properties"));
     QCOMPARE(d.restartScript, QStringLiteral("systemctl restart audit"));
+    // A key added since v1 with no bump: the fixture predates it, so it reads as None.
+    QVERIFY(d.rotation.isEmpty());
 
     QCOMPARE(tree.patterns().size(), 1);
     const LogPatternNode &n = tree.patterns().at(0);

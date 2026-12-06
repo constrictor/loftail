@@ -38,6 +38,8 @@
 
 namespace loftail {
 
+class RotationHistory;
+
 class IFormatProvider;
 
 // Why a document is waiting. The four read differently to a user and must not be
@@ -147,6 +149,10 @@ public:
     // stored UTC ms on its next repaint and nothing is re-derived.
     void setTimeDisplay(TimeDisplay mode) { m_timeDisplay = mode; recomputeDisplayZone(); }
     TimeDisplay timeDisplay() const { return m_timeDisplay; }
+    // Which format the wall-clock modes render in (TimeDisplay.h). Per FILE, like the
+    // mode beside it; nothing to derive, since it moves no zone and no timestamp.
+    void setDateStyle(DateStyle style) { m_dateStyle = style; }
+    DateStyle dateStyle() const { return m_dateStyle; }
 
     // The compile outcome of the last prepare(). isError() when the pattern was
     // empty or uncompilable — the file opened as plain text (SPEC.md §4); the
@@ -287,6 +293,12 @@ public:
     bool resume(IFormatProvider &provider, ResumeScan scan = ResumeScan::Inline);
 
     LogSource *source() const { return m_source.get(); }
+
+    // Drop every rotation this local log has been continued across, so the next open reads
+    // the current file alone — File ▸ Reload's fresh start (SPEC.md §3). Takes effect at the
+    // next reopen; a log with no rotation scheme has nothing to drop.
+    void resetRotationHistory() { m_rotationHistory.reset(); }
+    bool hasRotationHistory() const { return m_rotationHistory != nullptr; }
     const LogFormat &format() const { return m_format; }
     const Decoder &decoder() const { return m_decoder; }
     const RecordIndex &index() const { return m_index; }
@@ -726,6 +738,14 @@ private:
     // real format exists — but must not overwrite a zone the user chose (§5.1).
     bool                       m_sourceZonePinned = false;
     std::unique_ptr<LogSource> m_source;
+    // Every file this LOCAL log rotated out of, when it has a rotation scheme (SPEC.md §3,
+    // ChainedLogSource.h). Held here and not by the source, because every reopen — a format,
+    // encoding or zone change among them — replaces the source and must keep the history;
+    // only File ▸ Reload (resetRotationHistory()) starts it over.
+    std::shared_ptr<RotationHistory> m_rotationHistory;
+    // openLogSource(), wrapped in a ChainedLogSource where this is a local log with a
+    // rotation scheme. Every source this Document opens goes through here.
+    std::unique_ptr<LogSource> openSource(OpenPolicy policy, QString *error);
     LogFormat                  m_format;
     Decoder                    m_decoder;
     RecordIndex                m_index;
@@ -743,6 +763,7 @@ private:
     QTimeZone                  m_sourceZone;
     QTimeZone                  m_displayZone;   // derived; see recomputeDisplayZone()
     TimeDisplay                m_timeDisplay = TimeDisplay::AsWritten;
+    DateStyle                  m_dateStyle = DateStyle::AsInFile;
     CompileError               m_formatError;
     Encoding                   m_requestedEncoding = Encoding::Auto;
 

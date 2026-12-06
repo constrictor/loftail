@@ -33,6 +33,7 @@
 #include "ConfigChangeWatcher.h"
 #include "ConfigView.h"
 #include "CopyHighlightersDialog.h"
+#include "DensityScrollBar.h"
 #include "DocumentView.h"
 #include "Fonts.h"
 #include "Filter.h"
@@ -68,6 +69,8 @@
 #include "RemoteBrowserDialog.h"
 #include "RemoteParametersDialog.h"
 #include "OpenSerialDialog.h"
+#include "RotationContinuation.h"
+#include "RotationFetchOptions.h"
 #include "SerialDevices.h"
 #include "SerialEnumerator.h"
 #include "SerialFetchOptions.h"
@@ -3088,6 +3091,7 @@ bool MainWindow::openFile(const QString &rawPath, const QString &pattern)
         discovered && discovered->transport == RemoteLocation::Transport::Discovered) {
         primeDiscoveredRemote(*discovered);
     }
+    primeRotation(path);
 
     // An archive naming no member cannot be opened, so ask which log is wanted —
     // EXACTLY HERE and nowhere else. Document::prepare(), rescan() and session restore
@@ -3148,6 +3152,7 @@ bool MainWindow::openWithSettings(const QString &path, FormatSettings settings,
         }
     }
     doc->setTimeDisplay(settings.timeDisplay);
+    doc->setDateStyle(settings.dateStyle);
 
     // EVERY format is checked against the file, whatever supplied it — a resolved
     // per-log node, a file pattern, the defaults, or --pattern (SPEC.md §4). This is a
@@ -3198,6 +3203,7 @@ bool MainWindow::openWithSettings(const QString &path, FormatSettings settings,
                 return false;
             }
             doc->setTimeDisplay(settings.timeDisplay);
+            doc->setDateStyle(settings.dateStyle);
             persist = true;
             break;
         }
@@ -3424,6 +3430,9 @@ DocumentContext *MainWindow::prepareContext(const SessionDocument &d, QString *e
     // session: one home for a log's settings means a Preferences edit reaches a restored
     // tab, which it could not while the session held its own copy.
     const FormatSettings format = resolvedProfile(d.path).format;
+    // Before the source exists: a restored tab's fetcher and a restored local Document both
+    // read the rotation scheme as they open, exactly as one opened by hand does.
+    primeRotation(d.path);
 
     auto doc = std::make_unique<Document>();
     ManualFormatProvider provider(format.pattern);
@@ -3433,6 +3442,7 @@ DocumentContext *MainWindow::prepareContext(const SessionDocument &d, QString *e
         return nullptr;
     }
     doc->setTimeDisplay(format.timeDisplay);
+    doc->setDateStyle(format.dateStyle);
 
     auto owned = std::make_unique<DocumentContext>();
     DocumentContext *ctx = owned.get();
@@ -3705,6 +3715,32 @@ void MainWindow::showPreferences()
         if (!(stored == resolvedProfile(activePath)))
             applyProfileToActive(stored);
     }
+    // EVERY open log, not only the active one: a Rotation template set on a pattern node
+    // reaches each log the node claims, and the setting needs no rescan to take effect —
+    // it is asked at the log's next rotation.
+    reprimeRotations();
+}
+
+void MainWindow::primeRotation(const QString &path)
+{
+    const QString templ = resolvedProfile(path).rotation;
+    // AN ARCHIVED LOG NEVER ROTATES — a member is written once — so the setting is inert
+    // there, and an archive address is never primed. That also keeps a remote container's
+    // own spool (keyed by the container's address, which is never a log of its own) out
+    // of continuous mode: a rotating container is the transport's to rescan.
+    if (ArchiveLocation::split(path))
+        return;
+    // Local and remote alike: a fetcher reads the store on every poll, and a local
+    // Document reads it each time it opens its source (Document::openSource()), so a
+    // scheme set while a local log is open applies from its next reopen.
+    setRotationTemplate(path, templ);
+}
+
+void MainWindow::reprimeRotations()
+{
+    for (const auto &ctx : std::as_const(m_contexts))
+        if (ctx && ctx->doc)
+            primeRotation(ctx->doc->path());
 }
 
 void MainWindow::applyProfileToActive(const LogProfile &p)
@@ -3727,8 +3763,10 @@ void MainWindow::applyProfileToActive(const LogProfile &p)
     stored.configPath = p.configPath;
     stored.restartScript = p.restartScript;
     stored.serialProfile = p.serialProfile;
+    stored.rotation = p.rotation;
     ctx->fileSettings.profile = stored;
     persistFileSettings(ctx);
+    primeRotation(path);
     for (DocumentView *v : std::as_const(ctx->views))
         v->logView()->setWrapMode(p.wrapMode);
 
@@ -3795,7 +3833,8 @@ void MainWindow::applySettings(const FormatSettings &newSettings)
     const bool patternChanged  = newSettings.pattern != old.pattern;
     const bool encodingChanged = newSettings.encoding != old.encoding;
     const bool sourceChanged   = newSettings.sourceZone != old.sourceZone;
-    const bool displayChanged  = newSettings.timeDisplay != old.timeDisplay;
+    const bool displayChanged  = newSettings.timeDisplay != old.timeDisplay
+                              || newSettings.dateStyle != old.dateStyle;
 
     // A format change re-indexes (or reparses) but does not carry a persisted run
     // selection; the newest run is the default afterwards. A display-mode change
@@ -3848,8 +3887,15 @@ void MainWindow::applySettings(const FormatSettings &newSettings)
     // branch can never lead to a rescan or a reparse.
     if (sourceChanged || displayChanged) {
         doc->setTimeDisplay(newSettings.timeDisplay);
-        for (DocumentView *v : std::as_const(ctx->views))
+        doc->setDateStyle(newSettings.dateStyle);
+        for (DocumentView *v : std::as_const(ctx->views)) {
             v->logView()->viewport()->update();
+            // The Date cell's TEXT moved, and the bar's find lane matched the query
+            // against the text as it was: a mark scanned off the old rendering points at
+            // a row the search would not land on now, or misses one it would.
+            if (DensityScrollBar *bar = v->logView()->densityBar())
+                bar->invalidateFind();
+        }
         // Run labels and the two panes' time-range editors all render in the display
         // zone, so they go stale with it if left alone. A highlight rule's time axis
         // holds wall clock exactly as a filter's does — leaving its digits alone would
@@ -4438,6 +4484,19 @@ void MainWindow::startWatching(DocumentContext *ctx)
                         return;
                     announceReload(cause, ctx->doc->path());
                 });
+        // A rotation CONTINUED rather than re-read: every view repaints for its divider, and
+        // the active tab says so once — below the same guard as the reload notice, and for
+        // its reason.
+        connect(ctx->live, &LiveController::rotationContinued, this,
+                [this, ctx](const SegmentMark &mark) {
+                    if (!ctx)
+                        return;
+                    for (DocumentView *v : std::as_const(ctx->views))
+                        v->logView()->viewport()->update();
+                    if (ctx != activeContext())
+                        return;
+                    announceRotationContinued(mark, ctx->doc->path());
+                });
         ctx->live->start();
     }
 }
@@ -4470,8 +4529,26 @@ void MainWindow::reloadActiveDocument()
         return;
     }
 
+    // A SPOOLED LOG CONTINUED ACROSS ROTATIONS STARTS FRESH (SPEC.md §3): re-reading the spool
+    // would hand back every rotation it has accumulated, which is the one thing a reload of
+    // such a log is for getting rid of. The fetcher opens a new generation from the file as it
+    // is now, and the ordinary replaced-source path re-reads it — so nothing here rebuilds.
+    if (auto *spooled = dynamic_cast<SpooledLogSource *>(ctx->doc->source())) {
+        if (continuousRotationFor(ctx->doc->path()) && spooled->spool()) {
+            diagLog("app", QStringLiteral("reload requested: %1 — starting fresh, rotations "
+                                          "dropped")
+                               .arg(ctx->doc->path()));
+            spooled->spool()->startFresh();
+            return;
+        }
+    }
+
     diagLog("app", QStringLiteral("reload requested: %1 (records=%2)")
                        .arg(ctx->doc->path()).arg(ctx->doc->index().records.size()));
+    // A LOCAL log continued across rotations starts fresh the same way: the history of what
+    // rotated out is the Document's, and the rebuild below re-reads through it unless it is
+    // dropped first.
+    ctx->doc->resetRotationHistory();
     rebuildDocument(ctx, KeepFormat::Yes);
 }
 
@@ -4511,8 +4588,10 @@ void MainWindow::rebuildDocument(DocumentContext *ctx, KeepFormat keep)
         ManualFormatProvider provider(ctx->settings.pattern);
         ok = doc->reformat(provider, ctx->settings.encoding,
                            ctx->settings.sourceZone.toZone());
-        if (ok)
+        if (ok) {
             doc->setTimeDisplay(ctx->settings.timeDisplay);
+            doc->setDateStyle(ctx->settings.dateStyle);
+        }
     }
     if (ctx->digestModel)
         ctx->digestModel->endFilterReset();
@@ -5574,6 +5653,35 @@ void MainWindow::buildTimeDisplayMenu()
         connect(a, &QAction::triggered, this, [this, mode]() { setTimeDisplay(mode); });
     }
     m_timeDisplayActions[int(TimeDisplay::AsWritten)]->setChecked(true);
+
+    // The FORMAT the wall-clock modes render in, a second exclusive group in the same
+    // submenu rather than a submenu of its own: it qualifies the first three entries
+    // above, and a reader choosing "Local Time" is looking right at it. Built from a
+    // table for the same translation reason as kItems.
+    m_timeDisplayMenu->addSeparator();
+    auto *styleGroup = new QActionGroup(this);
+    struct StyleItem
+    {
+        DateStyle style;
+        const char *text;
+        const char *name;
+    };
+    static constexpr StyleItem kStyles[] = {
+        { DateStyle::AsInFile, QT_TR_NOOP("Dates as in the &File"),
+          "dateStyleAsInFileAction" },
+        { DateStyle::Locale,   QT_TR_NOOP("Dates in the System L&ocale"),
+          "dateStyleLocaleAction" },
+    };
+    for (const StyleItem &item : kStyles) {
+        QAction *a = m_timeDisplayMenu->addAction(tr(item.text));
+        a->setObjectName(QLatin1String(item.name));
+        a->setCheckable(true);
+        styleGroup->addAction(a);
+        m_dateStyleActions[int(item.style)] = a;
+        const DateStyle style = item.style;
+        connect(a, &QAction::triggered, this, [this, style]() { setDateStyle(style); });
+    }
+    m_dateStyleActions[int(DateStyle::AsInFile)]->setChecked(true);
 }
 
 void MainWindow::setTimeDisplay(TimeDisplay mode)
@@ -5588,6 +5696,16 @@ void MainWindow::setTimeDisplay(TimeDisplay mode)
     applySettings(s);
 }
 
+void MainWindow::setDateStyle(DateStyle style)
+{
+    DocumentContext *ctx = activeContext();
+    if (!ctx || ctx->settings.dateStyle == style)
+        return;
+    FormatSettings s = ctx->settings;
+    s.dateStyle = style;
+    applySettings(s);
+}
+
 void MainWindow::updateTimeDisplayActions()
 {
     if (!m_timeDisplayMenu)
@@ -5598,6 +5716,17 @@ void MainWindow::updateTimeDisplayActions()
     const TimeDisplay mode = ctx ? ctx->settings.timeDisplay : TimeDisplay::AsWritten;
     if (QAction *a = m_timeDisplayActions[int(mode)])
         a->setChecked(true);
+    const DateStyle style = ctx ? ctx->settings.dateStyle : DateStyle::AsInFile;
+    if (QAction *a = m_dateStyleActions[int(style)])
+        a->setChecked(true);
+    // A seconds mode renders a number, not a date, so the style has nothing to act on
+    // there. Greyed rather than hidden, so the submenu does not change shape under the
+    // reader; these carry no shortcut, so a disabled action swallows nothing.
+    const bool rendersDate = mode == TimeDisplay::AsWritten || mode == TimeDisplay::LocalTime
+                          || mode == TimeDisplay::Utc;
+    for (QAction *a : m_dateStyleActions)
+        if (a)
+            a->setEnabled(rendersDate);
 }
 
 // The two width commands on the column header menu (SPEC.md §5). Window-owned actions
@@ -6285,6 +6414,20 @@ void MainWindow::announceReload(ReloadCause cause, const QString &path)
     // going. Re-showing the same sentence says nothing new, so the FIRST timer is left to
     // run and the record count comes back five seconds after the first notice rather than
     // five seconds after the last.
+    if (statusBar()->currentMessage() == text)
+        return;
+    statusBar()->showMessage(text, kReloadNoticeMs);
+}
+
+void MainWindow::announceRotationContinued(const SegmentMark &mark, const QString &path)
+{
+    // announceReload()'s channel and its same-sentence rule. Worded apart from it on purpose:
+    // "reloaded" says the records went and came back, which is exactly what did not happen.
+    const QString name = logSourceDisplayName(path);
+    const QString text = mark.kind == SegmentMark::Kind::Gap
+                             ? tr("%1 was rotated — continued below, some lines may be missing")
+                                   .arg(name)
+                             : tr("%1 was rotated — continued below").arg(name);
     if (statusBar()->currentMessage() == text)
         return;
     statusBar()->showMessage(text, kReloadNoticeMs);

@@ -229,6 +229,12 @@ void SourceSpool::poke()
         m_fetcher->pokeNow();
 }
 
+void SourceSpool::startFresh()
+{
+    if (m_fetcher)
+        m_fetcher->requestFreshGeneration();
+}
+
 void SourceSpool::cancel()
 {
     // Ask, and do not wait: this runs on the GUI thread from the Cancel button, and the

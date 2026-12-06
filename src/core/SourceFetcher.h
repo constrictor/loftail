@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "LogSegment.h"
+
 #include <QString>
 #include <QtGlobal>
 
@@ -70,9 +72,26 @@ struct FetchStatus
     // AFTER the write lands, so a reader clamping to it can never see a torn chunk.
     qint64  committedSize = 0;
 
-    // The source offset that spool byte 0 corresponds to. Non-zero when the user
-    // asked to start from the tail of a very large log rather than fetch it whole.
+    // The source offset that the CURRENT FILE's first spool byte corresponds to — spool
+    // offset `segmentSpoolStart`. Non-zero when the user asked to start from the tail of a
+    // very large log rather than fetch it whole; always 0 for a file continued after a
+    // rotation, which is read from its start.
     qint64  baseOffset = 0;
+
+    // CONTINUOUS ROTATION (LogSegment.h, ARCHITECTURE.md §6.3). Where in this generation's
+    // spool the file being followed NOW begins: 0 until a rotation is continued, and then
+    // the committed size at the moment the new file was joined on. So the far file's offset
+    // of the next byte to fetch is `baseOffset + committedSize - segmentSpoolStart`, and
+    // with no rotation continued that is exactly the `baseOffset + committedSize` it always
+    // was — which is what keeps a log with no rotation scheme byte-for-byte unchanged.
+    qint64  segmentSpoolStart = 0;
+
+    // One mark per continued rotation, append-only for the life of a generation. Each is
+    // published UNDER THE SAME LOCK AS, AND BEFORE, the first committedSize that includes a
+    // byte of the new file — the ordering rule `generation` and Complete follow, and for the
+    // same reason: a reader that sees those bytes is thereby guaranteed to see their mark,
+    // so the Indexer never folds the new file's first line into the old file's last record.
+    SegmentMarks segments;
 
     // How big the finished spool is expected to be, as of the last stat — for the
     // status bar, so a long prime can show how far along it is. 0 when unknown, which
@@ -198,6 +217,13 @@ public:
     // Ask for a poll right now instead of at the next scheduled one — the user
     // pressed Reconnect, or a test wants a deterministic step. Non-blocking.
     virtual void pokeNow() = 0;
+
+    // Start over in a FRESH generation at the next poll — re-read the far file from its
+    // start (or its tail start) into a new spool file — and drop the files a continued
+    // rotation had joined on. File ▸ Reload's meaning for a log whose rotations are
+    // continued (SPEC.md §3). Non-blocking; wakes the worker. Default: nothing to drop,
+    // because a fetcher that never continues a rotation has only the file it is reading.
+    virtual void requestFreshGeneration() {}
 };
 
 } // namespace loftail

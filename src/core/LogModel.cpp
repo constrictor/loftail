@@ -21,6 +21,7 @@
 #include "Decoder.h"
 #include "Document.h"
 #include "Highlight.h"
+#include "LocaleDateFormat.h"
 #include "LogSource.h"
 #include "Palette.h"
 #include "Priority.h"
@@ -62,7 +63,9 @@ QString formatSeconds(qint64 ms, bool withMillis)
 } // namespace
 
 LogModel::LogModel(const Document *document, QObject *parent)
-    : QAbstractTableModel(parent), m_document(document)
+    : QAbstractTableModel(parent), m_document(document),
+      m_localeFormat(localeDateTimeFormat(m_locale, false)),
+      m_localeFormatMillis(localeDateTimeFormat(m_locale, true))
 {
 }
 
@@ -181,9 +184,15 @@ QString LogModel::cellText(int row, int column) const
             return formatSeconds(rec.timestamp - base, format.impliedDateFormat.hasMillis);
         }
         // The single "out" zone conversion (§5.1): interpret the UTC ms in the
-        // display zone, rendered in the file's OWN date format.
-        return QDateTime::fromMSecsSinceEpoch(rec.timestamp, m_document->displayZone())
-            .toString(format.impliedDateFormat.qtFormat);
+        // display zone, rendered in the file's OWN date format — through
+        // QDateTime::toString, i.e. the C locale, so the column reads exactly as the
+        // file does — or in the reader's locale's (DateStyle, TimeDisplay.h).
+        const QDateTime at =
+            QDateTime::fromMSecsSinceEpoch(rec.timestamp, m_document->displayZone());
+        if (m_document->dateStyle() == DateStyle::Locale)
+            return m_locale.toString(at, format.impliedDateFormat.hasMillis
+                                             ? m_localeFormatMillis : m_localeFormat);
+        return at.toString(format.impliedDateFormat.qtFormat);
     }
     case FieldRole::Priority:
         return priorityName(rec.priorityEnum());

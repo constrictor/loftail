@@ -64,7 +64,9 @@ private slots:
     void aProfileDiffersWhenAnyOneFieldOfItDoes();
     void aRestartScriptRoundTripsThroughJsonIncludingItsNewlines();
     void aProfileStoredBeforeRestartScriptsExistedReadsAsNotConfigured();
+    void aRotationSchemeRoundTripsAndAnOlderProfileReadsAsNone();
     void everyTimestampDisplayModeRoundTripsUnderItsOwnSpelling();
+    void theDateStyleRoundTripsAndTheDefaultWritesNothing();
 };
 
 namespace {
@@ -662,6 +664,7 @@ void TestLogSettings::aProfileDiffersWhenAnyOneFieldOfItDoes()
         p.format.sourceZone = ZoneChoice{ZoneChoice::Kind::Utc, 0};
     }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.timeDisplay = TimeDisplay::Utc; }));
+    QVERIFY(differsFrom([](LogProfile &p) { p.format.dateStyle = DateStyle::Locale; }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.runStartPattern = QStringLiteral("BOOT"); }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.runStartIsRegex = true; }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.runStartCaseSensitive = true; }));
@@ -670,6 +673,7 @@ void TestLogSettings::aProfileDiffersWhenAnyOneFieldOfItDoes()
     QVERIFY(differsFrom(
         [](LogProfile &p) { p.restartScript = QStringLiteral("systemctl restart app"); }));
     QVERIFY(differsFrom([](LogProfile &p) { p.serialProfile = QStringLiteral("MyBoard"); }));
+    QVERIFY(differsFrom([](LogProfile &p) { p.rotation = QStringLiteral("{name}.1"); }));
 
     // And the other direction, so the comparison cannot be satisfied by always
     // answering "different": two profiles built the same way are equal, which is what
@@ -701,6 +705,24 @@ void TestLogSettings::everyTimestampDisplayModeRoundTripsUnderItsOwnSpelling()
              TimeDisplay::AsWritten);
 }
 
+// The date style is an ADDED key with no schema bump, so two things have to hold: each
+// value comes back as itself, and the default writes no key at all — which is what keeps
+// every profile stored before the setting existed serializing byte-identically, and what
+// an older binary reading a newer file sees for every log nobody changed.
+void TestLogSettings::theDateStyleRoundTripsAndTheDefaultWritesNothing()
+{
+    LogProfile p = LogProfile::builtIn();
+    QVERIFY(!logProfileToJson(p).contains(QLatin1String("dateStyle")));
+    QCOMPARE(logProfileFromJson(logProfileToJson(p)).format.dateStyle, DateStyle::AsInFile);
+
+    p.format.dateStyle = DateStyle::Locale;
+    const QJsonObject o = logProfileToJson(p);
+    QCOMPARE(o.value(QLatin1String("dateStyle")).toString(), QStringLiteral("locale"));
+    QCOMPARE(logProfileFromJson(o).format.dateStyle, DateStyle::Locale);
+
+    QCOMPARE(dateStyleFromString(QStringLiteral("styleFromTheFuture")), DateStyle::AsInFile);
+}
+
 void TestLogSettings::aRestartScriptRoundTripsThroughJsonIncludingItsNewlines()
 {
     // A restart script is the first MULTI-LINE value either store holds. JSON carries a
@@ -730,6 +752,24 @@ void TestLogSettings::aProfileStoredBeforeRestartScriptsExistedReadsAsNotConfigu
     const LogProfile back = logProfileFromJson(old);
     QVERIFY(back.restartScript.isEmpty());
     QCOMPARE(back, LogProfile::builtIn());
+}
+
+// The Rotation setting is an added key with no schema bump, exactly as the restart
+// script was: a profile written before it existed has no key and reads as None — what
+// every log did then — and a template survives the round trip verbatim, % codes and all.
+void TestLogSettings::aRotationSchemeRoundTripsAndAnOlderProfileReadsAsNone()
+{
+    LogProfile p = LogProfile::builtIn();
+    p.rotation = QStringLiteral("../archive/{stem}.%Y-%m-%d{ext}");
+    const LogProfile back = logProfileFromJson(logProfileToJson(p));
+    QCOMPARE(back.rotation, p.rotation);
+    QCOMPARE(back, p);
+
+    QJsonObject old = logProfileToJson(LogProfile::builtIn());
+    old.remove(QStringLiteral("rotation"));
+    const LogProfile none = logProfileFromJson(old);
+    QVERIFY(none.rotation.isEmpty());
+    QCOMPARE(none, LogProfile::builtIn());
 }
 
 QTEST_APPLESS_MAIN(TestLogSettings)

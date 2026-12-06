@@ -17,6 +17,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <QtTest>
+#include <QScopeGuard>
 
 #include <QAction>
 #include <QApplication>
@@ -220,6 +221,7 @@ private slots:
     void timestampModeIsPerFileNotPerView();
     void timestampModeSharedAcrossViewsOfOneFile();
     void timestampModeSurvivesRestart();
+    void theDateStyleIsPerFileGreysUnderSecondsAndSurvivesRestart();
     void theGapColumnRendersTheIntervalBetweenTheRowsAsShown();
 
     // M19 — the tab marker. A rule carrying HighlightAction::Tab marks its tab when a
@@ -761,6 +763,68 @@ void TestMultiDoc::timestampModeSurvivesRestart()
     QVERIFY(m);
     QCOMPARE(m->data(m->index(0, 0)).toString(), QStringLiteral("0.000"));
 
+    w.close();
+}
+
+// The date style end to end (SPEC.md §4): the header submenu's second group, through
+// applySettings, into the cell text and the settings store. The locale is set as the
+// DEFAULT before any window exists, since a model takes its locale once when it is built.
+void TestMultiDoc::theDateStyleIsPerFileGreysUnderSecondsAndSurvivesRestart()
+{
+    const QLocale previous;
+    QLocale::setDefault(QLocale(QStringLiteral("de_DE")));
+    const auto restore = qScopeGuard([&previous]() { QLocale::setDefault(previous); });
+    const auto action = [](const MainWindow &w, const char *name) {
+        return w.findChild<QAction *>(QLatin1String(name));
+    };
+
+    {
+        MainWindow w;
+        w.resize(900, 600);
+        w.show();
+        w.openFile(m_a);
+        QTRY_COMPARE(w.findChildren<LogView *>(QStringLiteral("logView")).size(), 1);
+        waitUntilIndexed(w);
+        LogModel *m = modelOf(w.findChildren<LogView *>(QStringLiteral("logView")).first());
+        QVERIFY(m);
+        QCOMPARE(m->data(m->index(0, 0)).toString(),
+                 QStringLiteral("2026-07-21 10:00:00,000"));
+        QVERIFY(action(w, "dateStyleAsInFileAction")->isChecked());
+
+        trigger(w, "dateStyleLocaleAction");
+        QVERIFY(action(w, "dateStyleLocaleAction")->isChecked());
+        QCOMPARE(m->data(m->index(0, 0)).toString(), QStringLiteral("21.07.2026 10:00:00,000"));
+
+        // A seconds mode renders a number: the two entries grey, and the choice stands.
+        trigger(w, "timeDisplaySecondsAction");
+        QVERIFY(!action(w, "dateStyleLocaleAction")->isEnabled());
+        QVERIFY(action(w, "dateStyleLocaleAction")->isChecked());
+        trigger(w, "timeDisplayAsWrittenAction");
+        QVERIFY(action(w, "dateStyleLocaleAction")->isEnabled());
+
+        // A second FILE carries its own style.
+        w.openFile(m_b);
+        QTRY_COMPARE(w.findChildren<LogView *>(QStringLiteral("logView")).size(), 2);
+        waitUntilIndexed(w);
+        QTRY_VERIFY(action(w, "dateStyleAsInFileAction")->isChecked());
+        w.openFile(m_a); // already open, so this raises it
+        QTRY_VERIFY(action(w, "dateStyleLocaleAction")->isChecked());
+        w.close(); // saves the session
+    }
+
+    MainWindow w;
+    w.show();
+    QTRY_COMPARE(w.findChildren<LogView *>(QStringLiteral("logView")).size(), 2);
+    waitUntilIndexed(w);
+    w.openFile(m_a);
+    QTRY_VERIFY(action(w, "dateStyleLocaleAction")->isChecked());
+    LogView *aView = nullptr;
+    for (LogView *v : w.findChildren<LogView *>(QStringLiteral("logView"))) {
+        LogModel *m = modelOf(v);
+        if (m && m->data(m->index(0, 0)).toString() == QStringLiteral("21.07.2026 10:00:00,000"))
+            aView = v;
+    }
+    QVERIFY2(aView, "a.log did not come back rendering its dates in the locale");
     w.close();
 }
 

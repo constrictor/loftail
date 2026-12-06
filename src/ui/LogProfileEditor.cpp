@@ -19,6 +19,7 @@
 #include "LogProfileEditor.h"
 
 #include "FormatEditor.h"
+#include "RotationScheme.h"
 #include "Fonts.h"
 #include "SectionBox.h"
 #include "SerialProfileStore.h"
@@ -29,6 +30,7 @@
 #include <QFormLayout>
 #include <QSignalBlocker>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QVBoxLayout>
@@ -48,6 +50,12 @@ void addTimeDisplayItems(QComboBox *c)
     c->addItem(QObject::tr("Seconds from run start"), int(TimeDisplay::RunSeconds));
     c->addItem(QObject::tr("Seconds since the previous record"),
                int(TimeDisplay::SincePrevious));
+}
+
+void addDateStyleItems(QComboBox *c)
+{
+    c->addItem(QObject::tr("As written in the file"), int(DateStyle::AsInFile));
+    c->addItem(QObject::tr("System locale"), int(DateStyle::Locale));
 }
 
 void addWrapItems(QComboBox *c)
@@ -119,6 +127,24 @@ LogProfileEditor::LogProfileEditor(QWidget *parent)
     m_timeDisplay->setObjectName(QStringLiteral("profileTimeDisplay")); // findChild, for tests
     addTimeDisplayItems(m_timeDisplay);
     viewForm->addRow(tr("Timestamps:"), m_timeDisplay);
+
+    m_dateStyle = new QComboBox(viewBox);
+    m_dateStyle->setObjectName(QStringLiteral("profileDateStyle")); // findChild, for tests
+    addDateStyleItems(m_dateStyle);
+    m_dateStyle->setToolTip(tr("The format a date is shown in when timestamps are shown "
+                               "as written, in local time or in UTC: the log file's own, "
+                               "or this computer's regional format."));
+    viewForm->addRow(tr("Dates:"), m_dateStyle);
+    // A seconds mode shows a number rather than a date, so the format has nothing to act
+    // on there — greyed, as the header menu's two entries are, and still saved as set.
+    const auto syncDateStyle = [this]() {
+        const auto mode = static_cast<TimeDisplay>(m_timeDisplay->currentData().toInt());
+        m_dateStyle->setEnabled(mode == TimeDisplay::AsWritten
+                                || mode == TimeDisplay::LocalTime
+                                || mode == TimeDisplay::Utc);
+    };
+    connect(m_timeDisplay, &QComboBox::currentIndexChanged, this, syncDateStyle);
+    syncDateStyle();
 
     m_wrap = new QComboBox(viewBox);
     m_wrap->setObjectName(QStringLiteral("profileWrapMode")); // findChild, for tests
@@ -213,6 +239,70 @@ LogProfileEditor::LogProfileEditor(QWidget *parent)
     serialForm->addRow(tr("Preset:"), m_serialProfile);
     root->addWidget(serialBox);
     refreshSerialPresets();
+
+    // What the log is called once rotated out (SPEC.md §3, §4). EDITABLE, because the
+    // presets are the common schemes and not all of them: what is typed is a name
+    // template, and the note under it says what that template finds or why it is
+    // refused. Each preset row's TEXT is its template — what is stored, and what the
+    // user edits from — and its prose name is the row's tooltip, so choosing a preset
+    // and then adjusting it is one gesture rather than two.
+    auto *rotationBox = new SectionBox(tr("Rotation"), this);
+    rotationBox->setObjectName(QStringLiteral("profileRotationGroup")); // findChild
+    rotationBox->setFlat(true);
+    rotationBox->setTitleDivider(true);
+    auto *rotationForm = new QFormLayout(rotationBox);
+    m_rotation = new QComboBox(rotationBox);
+    m_rotation->setObjectName(QStringLiteral("profileRotation")); // findChild
+    m_rotation->setEditable(true);
+    m_rotation->setInsertPolicy(QComboBox::NoInsert);
+    m_rotation->addItem(tr("None"), QString());
+    m_rotation->setItemData(0, tr("A rotation clears the log and reads the new file from the top."),
+                            Qt::ToolTipRole);
+    for (const RotationScheme::Preset &preset : RotationScheme::presets()) {
+        m_rotation->addItem(preset.templ, preset.templ);
+        m_rotation->setItemData(m_rotation->count() - 1, preset.label, Qt::ToolTipRole);
+    }
+    m_rotation->setToolTip(
+        tr("What this log is called once it has been rotated out, so that a rotation "
+           "while it is open keeps the old records and continues with the new file.\n\n"
+           "{name} is the log's file name, {stem} and {ext} the parts either side of its "
+           "last dot, and %Y %m %d %H %M %S a date. A compressed copy (.gz, .bz2, .xz, "
+           ".zst) is found as well. A folder may be named too: ../archive/{name}.1"));
+    rotationForm->addRow(tr("Rotated file:"), m_rotation);
+    m_rotationNote = new QLabel(rotationBox);
+    m_rotationNote->setObjectName(QStringLiteral("profileRotationNote")); // findChild
+    m_rotationNote->setWordWrap(true);
+    m_rotationNote->setForegroundRole(QPalette::PlaceholderText);
+    rotationForm->addRow(QString(), m_rotationNote);
+    root->addWidget(rotationBox);
+    connect(m_rotation, &QComboBox::editTextChanged, this, &LogProfileEditor::updateRotationNote);
+    updateRotationNote();
+}
+
+void LogProfileEditor::updateRotationNote()
+{
+    const QString text = m_rotation->currentText().trimmed();
+    if (text.isEmpty() || text == m_rotation->itemText(0)) {
+        m_rotationNote->setText(
+            tr("A rotation clears the log and reads the new file from the top."));
+        return;
+    }
+    QString why;
+    const std::optional<RotationScheme> scheme = RotationScheme::parse(text, &why);
+    if (!scheme) {
+        m_rotationNote->setText(tr("Not usable: %1").arg(why));
+        return;
+    }
+    const QString example = QStringLiteral("/logs/app.log");
+    const QString where = scheme->isExact()
+        ? scheme->exactPathFor(example).mid(QStringLiteral("/logs/").size())
+        : tr("the newest file in %1 named like %2")
+              .arg(scheme->directoryFor(example) == QLatin1String("/logs")
+                       ? tr("the log's folder")
+                       : scheme->directoryFor(example), text);
+    m_rotationNote->setText(
+        tr("A rotation keeps the old records and continues below them. For app.log, the "
+           "rotated file is %1, or a compressed copy of it.").arg(where));
 }
 
 void LogProfileEditor::refreshSerialPresets()
@@ -257,6 +347,7 @@ void LogProfileEditor::setProfile(const LogProfile &p)
     m_runRegex->setChecked(p.format.runStartIsRegex);
     m_runCase->setChecked(p.format.runStartCaseSensitive);
     selectData(m_timeDisplay, int(p.format.timeDisplay));
+    selectData(m_dateStyle, int(p.format.dateStyle));
     selectData(m_wrap, int(p.wrapMode));
     m_configPath->setText(p.configPath);
     m_restartScript->setPlainText(p.restartScript);
@@ -268,6 +359,14 @@ void LogProfileEditor::setProfile(const LogProfile &p)
     if (!p.serialProfile.isEmpty() && m_serialProfile->findData(p.serialProfile) < 0)
         m_serialProfile->addItem(tr("%1 (not configured)").arg(p.serialProfile), p.serialProfile);
     selectData(m_serialProfile, p.serialProfile);
+    // A template that is not one of the presets is shown as typed, which is the whole
+    // reason the combo is editable.
+    const int row = m_rotation->findData(p.rotation);
+    if (row >= 0)
+        m_rotation->setCurrentIndex(row);
+    else
+        m_rotation->setEditText(p.rotation);
+    updateRotationNote();
 }
 
 LogProfile LogProfileEditor::profile() const
@@ -281,6 +380,7 @@ LogProfile LogProfileEditor::profile() const
     p.format.runStartCaseSensitive = m_runCase->isChecked();
     p.format.timeDisplay =
         static_cast<TimeDisplay>(m_timeDisplay->currentData().toInt());
+    p.format.dateStyle = static_cast<DateStyle>(m_dateStyle->currentData().toInt());
     p.wrapMode = static_cast<WrapMode>(m_wrap->currentData().toInt());
     p.configPath = m_configPath->text().trimmed();
     // TRIMMED AT THE ENDS ONLY, and the trim is load-bearing rather than tidy: a stray
@@ -292,6 +392,12 @@ LogProfile LogProfileEditor::profile() const
                           .replace(QLatin1String("\r\n"), QLatin1String("\n"))
                           .trimmed();
     p.serialProfile = m_serialProfile->currentData().toString();
+    // currentText() and NOT currentData(): data follows a chosen row and not what was
+    // typed over it. Trimmed at the ends for the restart script's reason — a stray space
+    // is a difference from what the log inherits, which would leave a per-log entry
+    // behind for a log the user merely looked at. Row 0's text is the word None.
+    const QString rotation = m_rotation->currentText().trimmed();
+    p.rotation = rotation == m_rotation->itemText(0) ? QString() : rotation;
     return p;
 }
 

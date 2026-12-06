@@ -1,0 +1,41 @@
+# loftail — a desktop viewer for log4cplus logs.
+# Copyright (C) 2026 Valentyn Pavliuchenko
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Dropbear, the sshd on most embedded images, with no sftp-server behind it — which is
+# the shape the exec fallback exists for and the shape it is most often met in. It is a
+# server of its own here, rather than a knob on one of the OpenSSH images, because the
+# difference that matters is in how the DAEMON handles a channel, not in the userland:
+# Dropbear does not close a session channel until the process behind it has exited, so
+# a client closing a channel whose `tail` is blocked writing into it ends nothing on the
+# far end. OpenSSH closes the pipe and the `tail` dies of SIGPIPE, which is why the
+# leaked streams of bugs.md 61 were invisible on every other server in this harness.
+FROM alpine:3.20
+
+# The `sed` on /etc/shadow unlocks the key-only account; see Dockerfile.ubuntu.
+# openssh-keygen is NOT installed on purpose: nothing here may come from OpenSSH but the
+# client on the other end. Dropbear makes and prints its own host key.
+RUN apk add --no-cache dropbear \
+    && adduser -D -s /bin/sh loftail \
+    && sed -i 's/^loftail:[^:]*:/loftail:*:/' /etc/shadow \
+    && mkdir -p /etc/dropbear /etc/ssh
+
+COPY entrypoint-dropbear.sh /usr/local/bin/loftail-dropbear-entrypoint
+RUN chmod +x /usr/local/bin/loftail-dropbear-entrypoint
+
+EXPOSE 22
+ENTRYPOINT ["/usr/local/bin/loftail-dropbear-entrypoint"]

@@ -874,6 +874,22 @@ void OpenRemoteDialog::presetAddress(const QString &host, const QString &path)
     updateActions();
 }
 
+bool OpenRemoteDialog::presetSettingsFrom(const QString &typeName)
+{
+    // Resolved through the store's own name rule, so the key is the type's canonical spelling
+    // and the one place that maps a type onto the form's fields stays applySettingsSource().
+    const int at = HostBookmarkStore::indexOfType(m_types, typeName);
+    if (at < 0 || !m_settingsFrom)
+        return false;
+    const int index = m_settingsFrom->findData(QStringLiteral("type:") + m_types.at(at).name);
+    if (index < 0)
+        return false;
+    m_settingsFrom->setCurrentIndex(index);
+    applySettingsSource(index);
+    updateActions();
+    return true;
+}
+
 void OpenRemoteDialog::setManageMode(bool manage)
 {
     m_buttons->setVisible(!manage);

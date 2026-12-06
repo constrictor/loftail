@@ -22,6 +22,8 @@
 
 #include <QAbstractTableModel>
 #include <QColor>
+#include <QLocale>
+#include <QString>
 
 namespace loftail {
 
@@ -179,6 +181,15 @@ private:
     const FilteredIndex *m_view = nullptr;
     HighlightAction      m_action = HighlightAction::Color;
     bool                 m_darkTheme = false;
+
+    // DateStyle::Locale's rendering, taken ONCE at construction: QLocale() is the system
+    // locale unless a default was set, and building one and deriving its format per
+    // painted Date cell would put a locale lookup on the paint path. The two strings are
+    // the format with and without milliseconds, chosen per cell by the file's own
+    // DateFormat::hasMillis (LocaleDateFormat.h).
+    QLocale              m_locale;
+    QString              m_localeFormat;
+    QString              m_localeFormatMillis;
 };
 
 } // namespace loftail
