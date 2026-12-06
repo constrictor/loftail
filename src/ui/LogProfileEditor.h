@@ -70,6 +70,10 @@ public:
     void setProfile(const LogProfile &p);
     LogProfile profile() const;
 
+    // The run-start pattern's field, for PreferencesDialog::revealRunSplitting() to
+    // scroll to and focus — the Runs pane's button lands the reader on it.
+    QWidget *runStartField() const;
+
 private:
     // Rebuilt rather than cached: the presets live in their own file, which the Serial Settings
     // dialog rewrites while this combo is on screen.
@@ -83,6 +87,7 @@ private:
     QCheckBox    *m_runRegex = nullptr;
     QCheckBox    *m_runCase = nullptr;
     QComboBox    *m_timeDisplay = nullptr;
+    QComboBox    *m_dateStyle = nullptr;
     QComboBox    *m_wrap = nullptr;
     QLineEdit    *m_configPath = nullptr;
     QPlainTextEdit *m_restartScript = nullptr;

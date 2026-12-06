@@ -66,6 +66,7 @@ private slots:
     void aProfileStoredBeforeRestartScriptsExistedReadsAsNotConfigured();
     void aRotationSchemeRoundTripsAndAnOlderProfileReadsAsNone();
     void everyTimestampDisplayModeRoundTripsUnderItsOwnSpelling();
+    void theDateStyleRoundTripsAndTheDefaultWritesNothing();
 };
 
 namespace {
@@ -663,6 +664,7 @@ void TestLogSettings::aProfileDiffersWhenAnyOneFieldOfItDoes()
         p.format.sourceZone = ZoneChoice{ZoneChoice::Kind::Utc, 0};
     }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.timeDisplay = TimeDisplay::Utc; }));
+    QVERIFY(differsFrom([](LogProfile &p) { p.format.dateStyle = DateStyle::Locale; }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.runStartPattern = QStringLiteral("BOOT"); }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.runStartIsRegex = true; }));
     QVERIFY(differsFrom([](LogProfile &p) { p.format.runStartCaseSensitive = true; }));
@@ -701,6 +703,24 @@ void TestLogSettings::everyTimestampDisplayModeRoundTripsUnderItsOwnSpelling()
     // default — rather than the file being refused.
     QCOMPARE(timeDisplayFromString(QStringLiteral("modeFromTheFuture")),
              TimeDisplay::AsWritten);
+}
+
+// The date style is an ADDED key with no schema bump, so two things have to hold: each
+// value comes back as itself, and the default writes no key at all — which is what keeps
+// every profile stored before the setting existed serializing byte-identically, and what
+// an older binary reading a newer file sees for every log nobody changed.
+void TestLogSettings::theDateStyleRoundTripsAndTheDefaultWritesNothing()
+{
+    LogProfile p = LogProfile::builtIn();
+    QVERIFY(!logProfileToJson(p).contains(QLatin1String("dateStyle")));
+    QCOMPARE(logProfileFromJson(logProfileToJson(p)).format.dateStyle, DateStyle::AsInFile);
+
+    p.format.dateStyle = DateStyle::Locale;
+    const QJsonObject o = logProfileToJson(p);
+    QCOMPARE(o.value(QLatin1String("dateStyle")).toString(), QStringLiteral("locale"));
+    QCOMPARE(logProfileFromJson(o).format.dateStyle, DateStyle::Locale);
+
+    QCOMPARE(dateStyleFromString(QStringLiteral("styleFromTheFuture")), DateStyle::AsInFile);
 }
 
 void TestLogSettings::aRestartScriptRoundTripsThroughJsonIncludingItsNewlines()

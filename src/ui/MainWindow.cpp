@@ -33,6 +33,7 @@
 #include "ConfigChangeWatcher.h"
 #include "ConfigView.h"
 #include "CopyHighlightersDialog.h"
+#include "DensityScrollBar.h"
 #include "DocumentView.h"
 #include "Fonts.h"
 #include "Filter.h"
@@ -524,13 +525,15 @@ MainWindow::MainWindow(SessionRestore restore, QWidget *parent)
                                           tr("Presets"));
 #endif
 
-    // Run selection pane (§3a): a run-start regexp splits the file into runs and the
+    // Run selection pane (§3a): a run-start pattern splits the file into runs and the
     // user views one at a time. Binds to the active document by signal like the rest.
+    // The pattern itself is set in Preferences, which the pane's button opens on it.
     m_runPane = new RunPane(this);
     QDockWidget *runDock = addPaneDock(m_runPane, QStringLiteral("runsDock"),
                                        tr("Runs"));
     connect(this, &MainWindow::activeDocumentChanged, m_runPane, &RunPane::setDocument);
-    connect(m_runPane, &RunPane::runStartChanged, this, &MainWindow::onRunStartChanged);
+    connect(m_runPane, &RunPane::preferencesRequested, this,
+            [this] { openPreferences(PreferencesReveal::RunSplitting); });
     connect(m_runPane, &RunPane::runSelected, this, &MainWindow::onRunSelected);
 
     // Tab the panes together by default so they share the right edge; the user can
@@ -3231,6 +3234,7 @@ bool MainWindow::openWithSettings(const QString &path, FormatSettings settings,
         }
     }
     doc->setTimeDisplay(settings.timeDisplay);
+    doc->setDateStyle(settings.dateStyle);
 
     // EVERY format is checked against the file, whatever supplied it — a resolved
     // per-log node, a file pattern, the defaults, or --pattern (SPEC.md §4). This is a
@@ -3281,6 +3285,7 @@ bool MainWindow::openWithSettings(const QString &path, FormatSettings settings,
                 return false;
             }
             doc->setTimeDisplay(settings.timeDisplay);
+            doc->setDateStyle(settings.dateStyle);
             persist = true;
             break;
         }
@@ -3524,6 +3529,7 @@ DocumentContext *MainWindow::prepareContext(const SessionDocument &d, QString *e
         return nullptr;
     }
     doc->setTimeDisplay(format.timeDisplay);
+    doc->setDateStyle(format.dateStyle);
 
     auto owned = std::make_unique<DocumentContext>();
     DocumentContext *ctx = owned.get();
@@ -3726,6 +3732,11 @@ MainWindow::FormatOutcome MainWindow::offerFormat(Document *doc, const QString &
 
 void MainWindow::showPreferences()
 {
+    openPreferences(PreferencesReveal::Nothing);
+}
+
+void MainWindow::openPreferences(PreferencesReveal reveal)
+{
     // Preview the default against whichever log is open, so it can be checked against
     // real lines instead of typed blind. There may be none — the dialog is reachable
     // with an empty window, which is when someone most wants to set this up.
@@ -3756,6 +3767,8 @@ void MainWindow::showPreferences()
                       resolvedProfile(activePath));
         dlg.setApplyTarget(logSourceDisplayName(activePath));
     }
+    if (reveal == PreferencesReveal::RunSplitting)
+        dlg.revealRunSplitting();
     if (dlg.exec() != QDialog::Accepted)
         return;
 
@@ -3914,16 +3927,45 @@ void MainWindow::applySettings(const FormatSettings &newSettings)
     const bool patternChanged  = newSettings.pattern != old.pattern;
     const bool encodingChanged = newSettings.encoding != old.encoding;
     const bool sourceChanged   = newSettings.sourceZone != old.sourceZone;
-    const bool displayChanged  = newSettings.timeDisplay != old.timeDisplay;
+    const bool displayChanged  = newSettings.timeDisplay != old.timeDisplay
+                              || newSettings.dateStyle != old.dateStyle;
+    const bool runStartChanged = newSettings.runStartPattern != old.runStartPattern
+                              || newSettings.runStartIsRegex != old.runStartIsRegex
+                              || newSettings.runStartCaseSensitive != old.runStartCaseSensitive;
 
     // A format change re-indexes (or reparses) but does not carry a persisted run
-    // selection; the newest run is the default afterwards. A display-mode change
-    // re-derives nothing, so it must NOT drop a restore still waiting on a scan.
-    if (patternChanged || encodingChanged || sourceChanged)
+    // selection; the newest run is the default afterwards. Nor does a new run-start
+    // pattern, whose runs are a different partition from the one the restore names. A
+    // display-mode change re-derives nothing, so it must NOT drop a restore still
+    // waiting on a scan.
+    if (patternChanged || encodingChanged || sourceChanged || runStartChanged)
         ctx->pendingRunRestore.reset();
 
     ctx->settings = newSettings;
     persistFileSettings(activeContext());
+
+    // A NEW RUN-START PATTERN RE-SPLITS THE LOG HERE, and Preferences is the only place
+    // it is set (§3a) — so without this branch an OK that moved only the pattern stored
+    // it and left the open log split the old way until it was next opened. Reconfigured
+    // ABOVE the rebuild branch below and not inside its own: reformat() keeps the
+    // Document's matcher (only prepare() clears it) and onIndexFinished() re-detects runs
+    // from it, so a pattern edited together with the format must already be in place
+    // when that rebuild returns early. Over the existing index otherwise — the offsets
+    // do not move (invariant #3), so there is nothing to re-read.
+    if (runStartChanged) {
+        doc->setRunStart(newSettings.runStartPattern, newSettings.runStartIsRegex,
+                         newSettings.runStartCaseSensitive ? Qt::CaseSensitive
+                                                           : Qt::CaseInsensitive);
+        if (!patternChanged && !encodingChanged) {
+            if (m_runPane)
+                m_runPane->refresh();
+            applyActiveFilters();
+            for (DocumentView *v : std::as_const(ctx->views)) {
+                if (v->logView()->following())
+                    v->logView()->followTail();
+            }
+        }
+    }
 
     // Pattern or encoding change alters record boundaries and byte offsets (§6.1,
     // invariant #3), so the index is invalid — read the file again through the new
@@ -3967,8 +4009,15 @@ void MainWindow::applySettings(const FormatSettings &newSettings)
     // branch can never lead to a rescan or a reparse.
     if (sourceChanged || displayChanged) {
         doc->setTimeDisplay(newSettings.timeDisplay);
-        for (DocumentView *v : std::as_const(ctx->views))
+        doc->setDateStyle(newSettings.dateStyle);
+        for (DocumentView *v : std::as_const(ctx->views)) {
             v->logView()->viewport()->update();
+            // The Date cell's TEXT moved, and the bar's find lane matched the query
+            // against the text as it was: a mark scanned off the old rendering points at
+            // a row the search would not land on now, or misses one it would.
+            if (DensityScrollBar *bar = v->logView()->densityBar())
+                bar->invalidateFind();
+        }
         // Run labels and the two panes' time-range editors all render in the display
         // zone, so they go stale with it if left alone. A highlight rule's time axis
         // holds wall clock exactly as a filter's does — leaving its digits alone would
@@ -4661,8 +4710,10 @@ void MainWindow::rebuildDocument(DocumentContext *ctx, KeepFormat keep)
         ManualFormatProvider provider(ctx->settings.pattern);
         ok = doc->reformat(provider, ctx->settings.encoding,
                            ctx->settings.sourceZone.toZone());
-        if (ok)
+        if (ok) {
             doc->setTimeDisplay(ctx->settings.timeDisplay);
+            doc->setDateStyle(ctx->settings.dateStyle);
+        }
     }
     if (ctx->digestModel)
         ctx->digestModel->endFilterReset();
@@ -5217,31 +5268,6 @@ void MainWindow::updateTrayPresence()
     m_alertPump->start();
 }
 
-void MainWindow::onRunStartChanged(const QString &pattern, bool regex, bool caseSensitive)
-{
-    DocumentContext *ctx = activeContext();
-    if (!ctx)
-        return;
-    Document *doc = ctx->doc.get();
-
-    // The run-start pattern is part of the per-file format (persisted like it, §3a).
-    ctx->settings.runStartPattern = pattern;
-    ctx->settings.runStartIsRegex = regex;
-    ctx->settings.runStartCaseSensitive = caseSensitive;
-    persistFileSettings(ctx);
-
-    // Reconfigure + re-detect over the existing index (no rescan — offsets are
-    // unchanged, invariant #3), defaulting to the newest run, then re-apply the view.
-    doc->setRunStart(pattern, regex, caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive);
-    if (m_runPane)
-        m_runPane->refresh();
-    applyActiveFilters();
-    for (DocumentView *v : std::as_const(ctx->views)) {
-        if (v->logView()->following())
-            v->logView()->followTail();
-    }
-}
-
 void MainWindow::onRunSelected(int runIndex)
 {
     DocumentContext *ctx = activeContext();
@@ -5724,6 +5750,35 @@ void MainWindow::buildTimeDisplayMenu()
         connect(a, &QAction::triggered, this, [this, mode]() { setTimeDisplay(mode); });
     }
     m_timeDisplayActions[int(TimeDisplay::AsWritten)]->setChecked(true);
+
+    // The FORMAT the wall-clock modes render in, a second exclusive group in the same
+    // submenu rather than a submenu of its own: it qualifies the first three entries
+    // above, and a reader choosing "Local Time" is looking right at it. Built from a
+    // table for the same translation reason as kItems.
+    m_timeDisplayMenu->addSeparator();
+    auto *styleGroup = new QActionGroup(this);
+    struct StyleItem
+    {
+        DateStyle style;
+        const char *text;
+        const char *name;
+    };
+    static constexpr StyleItem kStyles[] = {
+        { DateStyle::AsInFile, QT_TR_NOOP("Dates as in the &File"),
+          "dateStyleAsInFileAction" },
+        { DateStyle::Locale,   QT_TR_NOOP("Dates in the System L&ocale"),
+          "dateStyleLocaleAction" },
+    };
+    for (const StyleItem &item : kStyles) {
+        QAction *a = m_timeDisplayMenu->addAction(tr(item.text));
+        a->setObjectName(QLatin1String(item.name));
+        a->setCheckable(true);
+        styleGroup->addAction(a);
+        m_dateStyleActions[int(item.style)] = a;
+        const DateStyle style = item.style;
+        connect(a, &QAction::triggered, this, [this, style]() { setDateStyle(style); });
+    }
+    m_dateStyleActions[int(DateStyle::AsInFile)]->setChecked(true);
 }
 
 void MainWindow::setTimeDisplay(TimeDisplay mode)
@@ -5738,6 +5793,16 @@ void MainWindow::setTimeDisplay(TimeDisplay mode)
     applySettings(s);
 }
 
+void MainWindow::setDateStyle(DateStyle style)
+{
+    DocumentContext *ctx = activeContext();
+    if (!ctx || ctx->settings.dateStyle == style)
+        return;
+    FormatSettings s = ctx->settings;
+    s.dateStyle = style;
+    applySettings(s);
+}
+
 void MainWindow::updateTimeDisplayActions()
 {
     if (!m_timeDisplayMenu)
@@ -5748,6 +5813,17 @@ void MainWindow::updateTimeDisplayActions()
     const TimeDisplay mode = ctx ? ctx->settings.timeDisplay : TimeDisplay::AsWritten;
     if (QAction *a = m_timeDisplayActions[int(mode)])
         a->setChecked(true);
+    const DateStyle style = ctx ? ctx->settings.dateStyle : DateStyle::AsInFile;
+    if (QAction *a = m_dateStyleActions[int(style)])
+        a->setChecked(true);
+    // A seconds mode renders a number, not a date, so the style has nothing to act on
+    // there. Greyed rather than hidden, so the submenu does not change shape under the
+    // reader; these carry no shortcut, so a disabled action swallows nothing.
+    const bool rendersDate = mode == TimeDisplay::AsWritten || mode == TimeDisplay::LocalTime
+                          || mode == TimeDisplay::Utc;
+    for (QAction *a : m_dateStyleActions)
+        if (a)
+            a->setEnabled(rendersDate);
 }
 
 // The two width commands on the column header menu (SPEC.md §5). Window-owned actions

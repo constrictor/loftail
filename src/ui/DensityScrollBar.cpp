@@ -29,6 +29,7 @@
 #include <QPainter>
 #include <QStyle>
 #include <QTimer>
+#include <QtMath>
 
 namespace loftail {
 
@@ -70,7 +71,8 @@ constexpr int kLaneGapPx = 1;
 // fraction of a pixel of the range, and a thumb nobody can grab is not a scrollbar.
 // This is the one place the thumb stops being an exact image of the visible band, and
 // it is why the mark comparison is stated as "the mark is inside the thumb" rather than
-// as an equality.
+// as an equality. The stretch is split equally above and below the exact band, so the
+// thumb stays centred on the centre line — see thumbRect().
 constexpr int kMinThumbPx = 18;
 
 // How much of the marks under it the thumb lets through. It is drawn translucent
@@ -79,6 +81,11 @@ constexpr int kMinThumbPx = 18;
 constexpr int kThumbAlpha = 52;
 constexpr int kThumbAlphaActive = 92;
 constexpr int kThumbEdgeAlpha = 130;
+
+// The centre line across the thumb. Above the thumb's own edge so it reads over the
+// thumb's fill and over a mark alike: it is drawn over the marks on purpose, a two-pixel
+// mark showing on both sides of a one-pixel line being exactly what "level" looks like.
+constexpr int kCentreLineAlpha = 200;
 
 // How far the thumb is held off each edge of the bar's own ground — the divider is not
 // part of it, so the left inset is measured past that hairline exactly as the marks'
@@ -363,27 +370,61 @@ QRect DensityScrollBar::trackRect() const
     return {0, 0, width(), h};
 }
 
+qreal DensityScrollBar::exactThumbTopF() const
+{
+    const qint64 v = qMax<qint64>(0, qint64(sliderPosition()) - qint64(minimum()));
+    return qreal(v) / qreal(spanLines()) * qreal(qMax(0, trackRect().height()));
+}
+
+qreal DensityScrollBar::exactThumbHeightF() const
+{
+    return qreal(qMax(0, pageStep())) / qreal(spanLines())
+        * qreal(qMax(0, trackRect().height()));
+}
+
 QRect DensityScrollBar::thumbRect() const
 {
     const QRect track = trackRect();
     const int h = track.height();
     if (h <= 0)
         return {};
-    const qint64 total = spanLines();
-    int th = int(qreal(qMax(0, pageStep())) / qreal(total) * h);
+    const qreal exactH = exactThumbHeightF();
+    int th = int(exactH);
     th = qBound(qMin(kMinThumbPx, h), th, h);
-    const qint64 v = qint64(sliderPosition()) - qint64(minimum());
-    int top = int(qreal(qMax<qint64>(0, v)) / qreal(total) * h);
+    // The floor's stretch, split EQUALLY either side of the exact band, so the thumb
+    // stays centred on the centre line rather than hanging below it. Zero unless the
+    // floor stretched it (th is exactH truncated otherwise), which leaves an ordinary
+    // thumb exactly where it always was.
+    const qreal pad = qMax(0.0, (qreal(th) - exactH) / 2.0);
+    int top = int(exactThumbTopF() - pad);
     top = qBound(0, top, h - th);
     return {0, track.top() + top, width(), th};
 }
 
-void DensityScrollBar::scrollToThumbTop(int topPx)
+int DensityScrollBar::centreLineY() const
+{
+    const QRect track = trackRect();
+    const int h = track.height();
+    if (h <= 0 || !m_view)
+        return -1;
+    // The line painted under the middle of the viewport, through the very division and
+    // truncation bandOf() places a mark's top by — so for the record under the middle of
+    // the view, int(first line) <= int(centre) < int(next record's first line) and the
+    // line is inside that record's mark, on the same pixel grid.
+    const qint64 line = qint64(sliderPosition()) + m_view->viewportCentreLineOffset();
+    const qreal f = m_view->scrollFractionOfLine(line);
+    return track.top() + qBound(0, int(f * h), qMax(0, h - 1));
+}
+
+void DensityScrollBar::scrollToExactTop(qreal topPx)
 {
     const QRect track = trackRect();
     const int h = qMax(1, track.height());
     const qint64 total = spanLines();
-    const qint64 v = qint64(qreal(qBound(0, topPx - track.top(), h)) / qreal(h) * qreal(total));
+    const qreal y = qBound(0.0, topPx - qreal(track.top()), qreal(h));
+    // Rounded, not truncated: the exact top is a fraction, and truncating its inverse
+    // walks the view up a line every time a grab is put back exactly where it was.
+    const qint64 v = qRound64(y / qreal(h) * qreal(total));
     setSliderPosition(int(qBound<qint64>(qint64(minimum()), qint64(minimum()) + v,
                                          qint64(maximum()))));
 }
@@ -645,6 +686,21 @@ void DensityScrollBar::paintEvent(QPaintEvent *event)
     p.drawRoundedRect(QRectF(thumb).adjusted(kDividerPx + kThumbInsetPx, 0.5,
                                              -kThumbInsetPx, -0.5),
                       2.0, 2.0);
+
+    // The centre line, on whole pixels and with no antialiasing: the marks are filled on
+    // the same logical pixel grid, so the two stay level at any device pixel ratio. Held
+    // inside the thumb's ink by the same inset either side, so it does not tip the
+    // thumb's balance across the bar.
+    const int lineY = centreLineY();
+    const int inset = qCeil(kThumbInsetPx);
+    const int left = kDividerPx + inset;
+    const int right = w - inset;
+    if (lineY >= thumb.top() && lineY <= thumb.bottom() && right > left) {
+        p.setRenderHint(QPainter::Antialiasing, false);
+        QColor line = palette().text().color();
+        line.setAlpha(kCentreLineAlpha);
+        p.fillRect(QRect(left, lineY, right - left, 1), line);
+    }
 }
 
 void DensityScrollBar::mousePressEvent(QMouseEvent *event)
@@ -659,14 +715,18 @@ void DensityScrollBar::mousePressEvent(QMouseEvent *event)
     // this widget's to give.
     const int y = int(event->position().y());
     const QRect thumb = thumbRect();
+    // Offsets are taken from the EXACT band's top, never the drawn thumb's: that one is
+    // padded by the floor and clamped at both ends, so a grab measured from it would
+    // jump by the padding the moment it moved.
+    const qreal exactTop = qreal(trackRect().top()) + exactThumbTopF();
     if (y >= thumb.top() && y <= thumb.bottom()) {
-        m_dragOffset = y - thumb.top(); // grabbed where it was grabbed
+        m_dragOffset = qreal(y) - exactTop; // grabbed where it was grabbed
     } else {
-        // CENTRED, not put at the top: the click names a place to READ, and a mark
-        // landed exactly on the first visible line is one the reader has to scroll
-        // back for.
-        m_dragOffset = thumb.height() / 2;
-        scrollToThumbTop(y - m_dragOffset);
+        // Onto the CENTRE LINE, not the top: the click names a place to READ, and a
+        // mark landed exactly on the first visible line is one the reader has to scroll
+        // back for. Landing it on the line is also what lets the reader see it arrived.
+        m_dragOffset = qreal(centreLineY()) - exactTop;
+        scrollToExactTop(qreal(y) - m_dragOffset);
     }
     m_dragging = true;
     setSliderDown(true);
@@ -680,7 +740,7 @@ void DensityScrollBar::mouseMoveEvent(QMouseEvent *event)
         QScrollBar::mouseMoveEvent(event);
         return;
     }
-    scrollToThumbTop(int(event->position().y()) - m_dragOffset);
+    scrollToExactTop(qreal(int(event->position().y())) - m_dragOffset);
     event->accept();
 }
 

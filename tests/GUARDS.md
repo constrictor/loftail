@@ -178,6 +178,8 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | The part of a lane the scan has not reached is washed, and the wash goes when it finishes | A bar still being scanned (L101) | tst_densitybar::theUnreachedPartOfALaneIsWashedAndTheWashGoesWhenItFinishes |
 | A finished lane leaves no wash over its last record (the watermark lands ON the row count) | A bar still being scanned (L101) | tst_densitybar::aFinishedLaneLeavesNoWashOverTheLastRecord |
 | While the rule lane is incomplete the columns are allocated from the rules that could still fire | A bar still being scanned (L101) | tst_densitybar::aScanStillRunningGivesEveryRuleThatCouldFireAColumn |
+| The thumb's centre line goes through `scrollFractionOfLine()` and `bandOf()`'s truncation, never `thumbRect().center()` | The thumb's centre line (L117) | tst_densitybar::theCentreLineIsLevelWithTheMarkOfTheRecordInTheMiddleOfTheView |
+| The `kMinThumbPx` stretch is split equally either side of the exact band, and a grab inverts the EXACT top | The thumb's centre line (L117) | tst_densitybar::aThumbHeldAtItsMinimumHeightIsCentredOnTheLine |
 | The arrow buttons' width cap is a `setMaximumWidth` and nothing else, with no `QSizePolicy::Ignored` | Copy button row (L103) | tst_highlighterpane::theCopyButtonRidesTheRowTheArrowsPaidFor |
 | The height is capped too, to the worded neighbour's own hint | Copy button row (L103) | tst_highlighterpane::theCopyButtonRidesTheRowTheArrowsPaidFor |
 | Both numbers are measured from the neighbouring button and from the style, never written down | Copy button row (L103) | tst_highlighterpane::theCopyButtonRidesTheRowTheArrowsPaidFor |
@@ -286,9 +288,8 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | The pane docks are tabbed through a cursor (`lastTabbed`), never a written-out chain | Presets are a build option (L253) | tst_panechrome |
 | `tst_panechrome` turns on the COUNT of the pane docks as well as their names, so both come from one build-aware helper | Presets are a build option (L253) | tst_panechrome |
 | The order is selection → geometry → target line → scroll | Five filter-anchor rules (L257) | tst_logview::theWrappedSelectionIsFoldedInBeforeTheViewIsRepositioned |
-| The Runs pane's `Regex`/`Case sensitive` boxes are editors: only Apply and Return apply a pattern | Runs pane applies on Apply (L259) | tst_runpane |
-| `updateApplyNote()`'s three-way comparison is load-bearing, not redundant | Runs pane applies on Apply (L259) | tst_runpane |
-| `runStartRegex`/`runStartCase` carry object names because their labels are `tr()`'d prose | Runs pane applies on Apply (L259) | tst_runpane |
+| The Runs pane edits no run-start pattern; its description and the Preferences button sit UNDER the list, and the button is never disabled | Run-start pattern set in Preferences (L259) | tst_runpane::thePaneEditsNoPatternAndPointsAtPreferencesFromUnderTheList |
+| `applySettings()` re-splits the open log on a run-start-only change, and reconfigures the matcher ABOVE the rebuild branch | Run-start pattern set in Preferences (L259) | tst_runpane::settingTheRunStartInPreferencesResplitsTheOpenLog |
 | The `followLastRunIfMoved()` call sits ABOVE the ingest handler's `ctx != activeContext()` early return | No "Follow the last" row (L279) | tst_lastrun |
 | The separator is a hairline at half a line's height and never a blank row, drawn in a colour that is actually visible | No "Follow the last" row (L279) | tst_runpane::aRuleSeparatesTheWholeFileFromTheRunsUnderIt |
 | The mode is decided in one statement in `Document::selectRun()`, so every route in means the same thing by the same ordinal | No "Follow the last" row (L279) | tst_runpane::pickingTheRunThatIsLastIsHowYouAskToFollowIt |

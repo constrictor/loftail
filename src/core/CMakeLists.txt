@@ -37,6 +37,8 @@ add_library(loftail_core STATIC
     Priority.h
     Encoding.h
     TimeDisplay.h
+    LocaleDateFormat.cpp
+    LocaleDateFormat.h
     # What a typed time means in the terms the timestamp column shows, shared by the
     # filter/highlight time axis and Go to Time so the two cannot read the same digits
     # as two different instants; and the jump's own scan (SPEC.md §5).

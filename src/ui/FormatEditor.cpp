@@ -319,11 +319,12 @@ void FormatEditor::setSettings(const FormatSettings &s)
         m_offsetSpin->setValue(s.sourceZone.offsetSeconds / 60);
     m_offsetSpin->setVisible(s.sourceZone.kind == ZoneChoice::Kind::FixedOffset);
 
-    // Not edited by this widget (the header menu and the Run pane own them), but they
-    // must survive the round trip: settings() builds a fresh FormatSettings, so without
-    // this a pattern edit would silently reset the user's timestamp mode and drop the
-    // run-start pattern.
+    // Not edited by this widget (the Display section, the header menu and the Run pane
+    // own them), but they must survive the round trip: settings() builds a fresh
+    // FormatSettings, so without this a pattern edit would silently reset the user's
+    // timestamp mode and date style and drop the run-start pattern.
     m_timeDisplay = s.timeDisplay;
+    m_dateStyle = s.dateStyle;
     m_runStartPattern = s.runStartPattern;
     m_runStartIsRegex = s.runStartIsRegex;
     m_runStartCaseSensitive = s.runStartCaseSensitive;
@@ -347,6 +348,7 @@ FormatSettings FormatEditor::settings() const
 
     // Carried through untouched; see setSettings().
     s.timeDisplay = m_timeDisplay;
+    s.dateStyle = m_dateStyle;
     s.runStartPattern = m_runStartPattern;
     s.runStartIsRegex = m_runStartIsRegex;
     s.runStartCaseSensitive = m_runStartCaseSensitive;

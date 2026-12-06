@@ -319,9 +319,6 @@ private slots:
     // recolors rows in place, so no model reset — just a viewport update.
     void applyActiveHighlighters();
 
-    // Run selection (SPEC.md §3a). The run-start pattern changed in the Run pane:
-    // store it in the format (persist it), reconfigure the document, and re-apply.
-    void onRunStartChanged(const QString &pattern, bool regex, bool caseSensitive);
     // A run was chosen in the Run pane (RunPane::kAllRuns == all runs, anything else an
     // ordinal): restrict the view and set follow state (follow only when viewing the
     // newest run or all runs). Picking the run that is LAST also arms the document's
@@ -329,6 +326,10 @@ private slots:
     void onRunSelected(int runIndex);
 
 private:
+    // What Preferences scrolls to and focuses as it opens. The Runs pane's button asks for
+    // the run-start pattern, which the pane shows but no longer edits (SPEC.md §3a).
+    enum class PreferencesReveal { Nothing, RunSplitting };
+    void openPreferences(PreferencesReveal reveal);
     // A live append may have started a NEW run, and a document following the last one
     // (SPEC.md §3a) then has to move onto it. Nothing about that is an append: the
     // previous run's records leave the view wholesale, so this is the same re-apply an
@@ -399,8 +400,10 @@ private:
     // Apply a mode to the ACTIVE file, routed through applySettings so it persists
     // exactly like a dialog change would.
     void setTimeDisplay(TimeDisplay mode);
-    // Point the checkmark at the active file's mode. The mode is per file, so this
-    // runs on every active-document change as well as on every menu popup.
+    // The same, for which format the wall-clock modes render in (DateStyle).
+    void setDateStyle(DateStyle style);
+    // Point the checkmarks at the active file's mode and date style. Both are per file,
+    // so this runs on every active-document change as well as on every menu popup.
     void updateTimeDisplayActions();
     void refreshRecentFilesMenu();
     void rememberRecentFile(const QString &path);
@@ -892,10 +895,14 @@ private:
     QAction *m_reconnectAction = nullptr;
     QAction *m_reloadAction = nullptr;
     QAction *m_followAction = nullptr; // View ▸ Follow Tail (return-to-bottom, M6)
-    // The timestamp-column header submenu and its five exclusive actions, indexed by
-    // TimeDisplay. Owned by the window (see buildTimeDisplayMenu).
+    // The timestamp-column header submenu and its six exclusive mode actions, indexed by
+    // TimeDisplay, then its two exclusive date-style actions, indexed by DateStyle. Owned
+    // by the window (see buildTimeDisplayMenu). Both arrays are FIXED and indexed by
+    // int(enum): a value added to either enum without growing its array writes past the
+    // end.
     QMenu   *m_timeDisplayMenu = nullptr;
     QAction *m_timeDisplayActions[6] = {};
+    QAction *m_dateStyleActions[2] = {};
     // Column widths, offered on the same header menu (see buildColumnWidthActions).
     QAction *m_fitColumnsAction = nullptr;
     QAction *m_resetColumnWidthsAction = nullptr;
