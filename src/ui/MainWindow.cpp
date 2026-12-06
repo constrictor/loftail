@@ -178,6 +178,11 @@ constexpr auto kDensityStripKey = "densityStrip";
 // just changed the most.
 constexpr int kReloadNoticeMs = 5000;
 
+// View ▸ Panes ▸ Hide All Panes. A constant because it is set in two places: once when the
+// menu is built, and again each time a log opens after the panes were put away with no log
+// open — when the action gives the key up so that Tab moves the focus (setPanesSetAside()).
+constexpr Qt::Key kHidePanesKey = Qt::Key_Tab;
+
 // How far Find will go to count the matches behind its "3 of 47" (SPEC.md §5).
 // Finding a match stops at the first one; counting them asks the text of EVERY visible
 // record, which on a four-million-record log is several seconds — per keystroke, since
@@ -1085,12 +1090,16 @@ void MainWindow::buildMenus()
     // not collide with the Window menu's Ctrl+Tab / Ctrl+Shift+Tab — shortcut matching
     // is exact on modifiers.
     //
-    // NEVER DISABLED, for Find's and Restart App's reason: a disabled QAction swallows
-    // its shortcut with no feedback, and this one always has an answer to give.
+    // NEVER DISABLED WHILE A LOG IS OPEN, for Find's and Restart App's reason: a disabled
+    // QAction swallows its shortcut with no feedback, and with a log open this one always
+    // has an answer to give. With NO log open it is greyed AND gives up its shortcut
+    // (setPanesSetAside()): the panes are already away, so Tab has nothing to toggle, and
+    // an action holding no shortcut can swallow nothing on any Qt — Tab moves the focus
+    // round the welcome page instead.
     m_hidePanesAction = panesMenu->addAction(tr("&Hide All Panes"));
     m_hidePanesAction->setObjectName(QStringLiteral("hidePanesAction")); // findChild, for tests
     m_hidePanesAction->setCheckable(true);
-    m_hidePanesAction->setShortcut(QKeySequence(Qt::Key_Tab));
+    m_hidePanesAction->setShortcut(QKeySequence(kHidePanesKey));
     connect(m_hidePanesAction, &QAction::triggered, this, &MainWindow::toggleAllPanes);
     panesMenu->addSeparator();
 
@@ -1261,18 +1270,17 @@ QDockWidget *MainWindow::addPaneDock(QWidget *pane, const QString &objectName,
 // Tab, and View ▸ Panes ▸ Hide All Panes (SPEC.md §8, ARCHITECTURE.md §12.2).
 void MainWindow::toggleAllPanes()
 {
+    // Never reached while the panes are set aside for want of a log: the action is greyed
+    // then and holds no shortcut. Stated rather than assumed, because a stray call here
+    // would replay the blob onto the welcome page.
+    if (m_panesSetAside) {
+        m_hidePanesAction->setChecked(m_panesHidden);
+        return;
+    }
+
     if (m_panesHidden) {
         m_panesHidden = false;
-        // NOT `m_layoutRestored = true` — see the member's own comment. This blob may be
-        // the layout from before any file was open.
-        if (!restoreState(m_panesPreHideState)) {
-            // Never seen. A restore that failed must still not leave the panes
-            // unreachable, so fall back to simply showing what was hidden.
-            for (QDockWidget *dock : std::as_const(m_paneDocks))
-                dock->show();
-        }
-        unfloatPanesIfPlatformForbids();
-        m_panesPreHideState.clear();
+        replayPanes();
         m_hidePanesAction->setChecked(false);
         return;
     }
@@ -1290,10 +1298,8 @@ void MainWindow::toggleAllPanes()
         return;
     }
 
-    m_panesPreHideState = saveState(); // BEFORE anything hides
     m_panesHidden = true;
-    for (QDockWidget *dock : std::as_const(m_paneDocks))
-        dock->hide(); // hide(), not close(): no close event, and nothing else is told
+    stashPanes();
     m_hidePanesAction->setChecked(true);
 
     // The focus may have been inside a pane that is no longer there. Qt would move it
@@ -1302,6 +1308,74 @@ void MainWindow::toggleAllPanes()
     // focus proxy, so it reaches the table or the text without asking which.
     if (QWidget *page = m_tabs->currentWidget())
         page->setFocus();
+}
+
+// The first reason for the panes to be away has just arrived. The blob is taken BEFORE
+// anything hides, which is the whole of what makes "exactly as they were" true: hiding
+// collapses the dock area, and a blob taken after it records the collapse.
+void MainWindow::stashPanes()
+{
+    m_panesPreHideState = saveState();
+    for (QDockWidget *dock : std::as_const(m_paneDocks))
+        dock->hide(); // hide(), not close(): no close event, and nothing else is told
+}
+
+// The last reason has just gone.
+void MainWindow::replayPanes()
+{
+    // NOT `m_layoutRestored = true` — see the member's own comment. This blob may be the
+    // layout from before any file was open.
+    if (!restoreState(m_panesPreHideState)) {
+        // Never seen. A restore that failed must still not leave the panes unreachable,
+        // so fall back to simply showing what was hidden.
+        for (QDockWidget *dock : std::as_const(m_paneDocks))
+            dock->show();
+    }
+    unfloatPanesIfPlatformForbids();
+    m_panesPreHideState.clear();
+}
+
+// No log open, or a log open again (SPEC.md §3, §8; ARCHITECTURE.md §12.2). The panes
+// describe a log — its filters, its rules, its runs — and with none open every one of them
+// is bound to nothing, so they are put away and the page in front has the window.
+//
+// A SECOND REASON BESIDE TAB'S, NEVER A SECOND MECHANISM: one blob serves both, taken on
+// the edge where the first reason arrives and replayed where the last one goes. So Tab
+// mode survives the last log closing — the panes stay away when the next log opens, with
+// the menu still ticked — and a layout the reader arranged comes back from the same blob
+// whichever way it went away.
+void MainWindow::setPanesSetAside(bool aside)
+{
+    if (aside == m_panesSetAside)
+        return;
+    const bool wasAway = panesAway();
+    m_panesSetAside = aside;
+    if (!wasAway && panesAway())
+        stashPanes();
+    else if (wasAway && !panesAway())
+        replayPanes();
+
+    // A pane cannot be summoned with nothing for it to describe. These items carry no
+    // shortcut, so greying them swallows nothing. Re-enabled as QDockWidget::setFeatures()
+    // enables them — on the pane being closable — and never unconditionally.
+    for (QDockWidget *dock : std::as_const(m_paneDocks)) {
+        dock->toggleViewAction()->setEnabled(
+            !aside && dock->features().testFlag(QDockWidget::DockWidgetClosable));
+    }
+
+    // Tab has nothing to toggle here, so it goes back to moving the focus — round the
+    // welcome page's lists and buttons, which it could never reach before. The key is
+    // DROPPED as well as the action greyed. Measured on Qt 6.10, a greyed action still
+    // holding Tab did not take the key; the floor is 6.4, where that has not been measured,
+    // and the window's standing rule is that a disabled action swallows its shortcut. An
+    // action holding no key cannot take it on any version, so the drop is what this relies
+    // on — and tst_panechrome guards it by asserting the empty shortcut, the focus check
+    // there being unable to see a missing drop on 6.10. The tick is left alone, so it goes
+    // on saying whether Tab mode will hold once a log opens.
+    if (m_hidePanesAction) { // null only before buildMenus(), which runs first
+        m_hidePanesAction->setEnabled(!aside);
+        m_hidePanesAction->setShortcut(aside ? QKeySequence() : QKeySequence(kHidePanesKey));
+    }
 }
 
 // A saved layout — the session's, or the one Tab took — may name a floating pane on a
@@ -1403,6 +1477,12 @@ void MainWindow::updateEmptyState()
     // as being about the window as it stands. No store is read to do it.
     if (!empty && m_welcome)
         m_welcome->setMessage(QString());
+
+    // The panes are away while no LOG is open — asked of m_views, not of the tab bar like
+    // the swap above, because a window holding only config-editor pages is not empty and
+    // its panes are bound to nothing all the same. This function is already called at
+    // every point a log view comes or goes, which is the whole of the schedule.
+    setPanesSetAside(m_views.isEmpty());
 }
 
 void MainWindow::onViewDestroyed(QObject *obj)
@@ -3369,20 +3449,25 @@ DocumentView *MainWindow::createView(DocumentContext *ctx)
     connect(view, &QObject::destroyed, this, &MainWindow::onViewDestroyed);
     m_tabs->addTab(view, QString()); // titled by updateTabTitles below
 
+    // BEFORE the sizing below, and load-bearing: with no log open the panes were put away
+    // (setPanesSetAside()), and this is what brings them back. Sized first, they would be
+    // resized while hidden — which does nothing — and the flag would then say the
+    // proportions had been chosen.
+    updateEmptyState();
+
     // First run only: the panes' size hints would otherwise claim about half the
     // window. A restored session brings its own proportions.
     //
-    // Not while the panes are hidden (Tab, SPEC.md §8): resizing a hidden dock does
+    // Not while the panes are away (Tab, SPEC.md §8): resizing a hidden dock does
     // nothing, and the flag would then say the proportions had been chosen — so the
     // panes would come back at their size hints, claiming half the window, which is the
     // very thing this branch exists to prevent. Left undone, it runs at the first open
     // that has the panes on screen.
-    if (!m_layoutRestored && !m_panesHidden && m_contexts.size() == 1 && !m_paneDocks.isEmpty()) {
+    if (!m_layoutRestored && !panesAway() && m_contexts.size() == 1 && !m_paneDocks.isEmpty()) {
         m_layoutRestored = true;
         resizeDocks({m_paneDocks.first()}, {width() / 3}, Qt::Horizontal);
     }
 
-    updateEmptyState();
     updateTabTitles(ctx); // numbers the tabs when a file has several views
     return view;
 }
@@ -6381,9 +6466,14 @@ void MainWindow::announceRotationContinued(const SegmentMark &mark, const QStrin
 // nothing on screen would say why. It is NOT answered by un-hiding in closeEvent()
 // either, which prompts about unsaved config editors first and may still refuse the
 // quit — the panes would flash back for a close the reader then cancels.
+//
+// It asks panesAway() and not m_panesHidden, which is the same rule for the second reason:
+// a quit from the welcome page — the ordinary way to quit after Close All — has every pane
+// put away, and recording that would make the next launch open with no panes at all, for
+// good, the blob the replay restores being that same record.
 QByteArray MainWindow::persistableWindowState() const
 {
-    return m_panesHidden ? m_panesPreHideState : saveState();
+    return panesAway() ? m_panesPreHideState : saveState();
 }
 
 void MainWindow::saveSession()

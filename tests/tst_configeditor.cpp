@@ -18,6 +18,8 @@
 
 #include <QtTest>
 
+#include <algorithm>
+
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -76,6 +78,7 @@ private slots:
     void aMissingConfigFileOpensEmptyAndSayingSo();
     void theEditorUsesTheLogFontAndFollowsAZoom();
     void tabStillIndentsInTheEditorRatherThanHidingThePanes();
+    void anEditorAloneInTheWindowShowsNoPanes();
     void saveIsVisibleOnlyOnAnEditorTab();
     void anEditedTabIsMarkedAndSavingClearsTheMark();
     void savingWritesTheBytesAndPreservesPermissions();
@@ -287,6 +290,71 @@ void TestConfigEditor::tabStillIndentsInTheEditorRatherThanHidingThePanes()
     QTest::keyClick(w->windowHandle(), Qt::Key_Tab);
     QTest::qWait(50);
     QVERIFY2(!panesVisible(), "Tab on the log page did not reach the pane toggle");
+}
+
+// THE PANES ARE AWAY WHILE NO LOG IS OPEN, and a window holding only an editor page has
+// none (SPEC.md §5a, §8). The welcome page is the other half of that rule; this is the half
+// it does not reach, because the well is not EMPTY here — the decision is taken on whether a
+// log view exists, never on the tab bar. Tab then belongs to the editor as it always did.
+void TestConfigEditor::anEditorAloneInTheWindowShowsNoPanes()
+{
+    const QString log = writeLog(QStringLiteral("alone.log"));
+    const QString config = configPathFor(log, QStringLiteral("alone.properties"));
+    {
+        QFile f(config);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write("a=1\n");
+    }
+    std::unique_ptr<MainWindow> w(openWithConfig(log, QStringLiteral("alone.properties")));
+    w->findChild<QAction *>(QStringLiteral("openConfigAction"))->trigger();
+    auto *tabs = w->findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+    QVERIFY(tabs);
+    QTRY_COMPARE(tabs->count(), 2);
+    auto *editor = qobject_cast<ConfigView *>(tabs->widget(tabs->currentIndex()));
+    QVERIFY(editor);
+    QVERIFY(QTest::qWaitForWindowExposed(w.get()));
+    QTest::qWait(50);
+
+    QList<QDockWidget *> panes;
+    for (QDockWidget *dock : w->findChildren<QDockWidget *>()) {
+        if (dock->objectName().endsWith(QLatin1String("Dock")))
+            panes.append(dock);
+    }
+    QVERIFY(!panes.isEmpty());
+    const auto anyPaneVisible = [&panes] {
+        return std::ranges::any_of(panes, [](const QDockWidget *d) { return d->isVisible(); });
+    };
+    auto *hide = w->findChild<QAction *>(QStringLiteral("hidePanesAction"));
+    QVERIFY(hide);
+    QVERIFY(anyPaneVisible()); // a log is open beside the editor: the panes describe it
+    QVERIFY(hide->isEnabled());
+
+    // The log tab goes; the editor stays.
+    int logIndex = -1;
+    for (int i = 0; i < tabs->count(); ++i) {
+        if (qobject_cast<DocumentView *>(tabs->widget(i)))
+            logIndex = i;
+    }
+    QVERIFY(logIndex >= 0);
+    QMetaObject::invokeMethod(tabs, "tabCloseRequested", Q_ARG(int, logIndex));
+    QTRY_COMPARE(tabs->count(), 1);
+    QCOMPARE(tabs->widget(0), editor);
+    QTRY_VERIFY(!anyPaneVisible());
+    QVERIFY(!hide->isEnabled());
+
+    // Tab still indents — the editor wins the key exactly as it does with a log open.
+    editor->editor()->setFocus();
+    QTest::keyClick(w->windowHandle(), Qt::Key_Tab);
+    QTest::qWait(50);
+    QVERIFY2(editor->editor()->toPlainText().contains(QLatin1Char('\t')),
+             "Tab did not indent in the config editor");
+    QVERIFY(!anyPaneVisible());
+
+    // A log opens again and the panes are back.
+    w->openFile(log);
+    QTRY_COMPARE(tabs->count(), 2);
+    QTRY_VERIFY(anyPaneVisible());
+    QVERIFY(hide->isEnabled());
 }
 
 void TestConfigEditor::theEditorUsesTheLogFontAndFollowsAZoom()

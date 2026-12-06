@@ -274,8 +274,15 @@ wall-clock check in the tree is `bench_index --selftest`, which is labelled
 | The hidden state is NOT persisted: `persistableWindowState()` hands the session the pre-hide blob | Tab clears every pane (L115) | tst_panechrome::panesHiddenAtQuitAreBackAtTheNextLaunch |
 | Asking for one pane by name ends the mode and leaves the others away (`toggleViewAction::triggered`, never `visibilityChanged`) | Tab clears every pane (L115) | tst_panechrome::openingOnePaneWhileTheyAreHiddenLeavesTheRestAway |
 | Entering the mode with nothing visible is refused, and every branch states the checked state | Tab clears every pane (L115) | tst_panechrome::tabDoesNothingWhenNoPaneIsOpen |
-| The toggle is never disabled — a disabled QAction swallows its shortcut with no feedback | Tab clears every pane (L115) | tst_panechrome::theHideItemIsAlwaysLive |
+| The toggle is never disabled while a log is open — a disabled QAction swallows its shortcut with no feedback | Tab clears every pane (L115) | tst_panechrome::theHideItemIsLiveWheneverALogIsOpen |
 | Tab still indents in the config editor: QPlainTextEdit claims it through ShortcutOverride | Tab clears every pane (L115) | tst_configeditor::tabStillIndentsInTheEditorRatherThanHidingThePanes |
+| With no log open the panes are put away, and the per-pane toggles greyed; a log brings them back | No log open, panes away (L123) | tst_panechrome::noLogOpenMeansNoPanesAndALogBringsThemBack |
+| `createView()` calls `updateEmptyState()` BEFORE the first-open sizing, gated on `!panesAway()` | No log open, panes away (L123) | tst_panechrome::noLogOpenMeansNoPanesAndALogBringsThemBack |
+| One blob serves both reasons: the arrangement comes back as it was after the last log closes | No log open, panes away (L123) | tst_panechrome::thePanesComeBackAsTheyWereAfterTheLastLogCloses |
+| `persistableWindowState()` asks `panesAway()`: quitting from the welcome page keeps the layout | No log open, panes away (L123) | tst_panechrome::quittingWithNoLogOpenKeepsThePaneLayout |
+| Hide All Panes is greyed AND drops its shortcut with no log open, so Tab moves the focus | No log open, panes away (L123) | tst_panechrome::onTheWelcomePageTabMovesFocusAndHideAllPanesIsGreyed |
+| Tab mode survives the last log closing: the blob is replayed only when BOTH reasons are gone | No log open, panes away (L123) | tst_panechrome::tabModeSurvivesTheLastLogClosing |
+| The trigger is `m_views.isEmpty()`, not the tab bar: an editor-only window puts the panes away too | No log open, panes away (L123) | tst_configeditor::anEditorAloneInTheWindowShowsNoPanes |
 | The pane docks are tabbed through a cursor (`lastTabbed`), never a written-out chain | Presets are a build option (L253) | tst_panechrome |
 | `tst_panechrome` turns on the COUNT of the pane docks as well as their names, so both come from one build-aware helper | Presets are a build option (L253) | tst_panechrome |
 | The order is selection → geometry → target line → scroll | Five filter-anchor rules (L257) | tst_logview::theWrappedSelectionIsFoldedInBeforeTheViewIsRepositioned |

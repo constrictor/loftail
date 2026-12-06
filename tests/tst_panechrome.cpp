@@ -50,6 +50,35 @@
 
 using namespace loftail;
 
+// A log that is written in the application's default log4cplus pattern, so opening it
+// needs no format dialog.
+static bool writeDefaultLog(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    for (int i = 0; i < 8; ++i) {
+        f.write(QStringLiteral("2026-07-21 10:00:0%1,000 [main] INFO  sub.%2 - line\n")
+                    .arg(i).arg(i % 2).toUtf8());
+    }
+    return true;
+}
+
+// Open a log in `w` and wait for its tab. EVERY case that looks at the panes needs one:
+// with no log open the panes are put away (SPEC.md §3, §8), so a window that has opened
+// nothing has no pane on screen to tab, raise, size or hide.
+static bool openALog(MainWindow &w, const QTemporaryDir &dir,
+                     const QString &name = QStringLiteral("panes.log"))
+{
+    const QString path = dir.filePath(name);
+    if (!QFile::exists(path) && !writeDefaultLog(path))
+        return false;
+    if (!w.openFile(path))
+        return false;
+    auto *tabs = w.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+    return tabs && QTest::qWaitFor([tabs] { return tabs->count() > 0; }, 5000);
+}
+
 // The side panes' title-bar chrome (SPEC.md §8, ARCHITECTURE.md §12.2).
 //
 // The panes ship TABBED TOGETHER, so Qt's dock title bar prints each pane's name a
@@ -121,8 +150,29 @@ private:
         }
         return nullptr;
     }
+    // The same, for a group holding `count` panes — one fewer when a case has closed one.
+    // Visible bars only: QMainWindow keeps the bars of an earlier arrangement around after
+    // a restoreState(), hidden, and one of those can carry the count asked for.
+    static QTabBar *paneTabBar(const MainWindow &w, qsizetype count)
+    {
+        for (QTabBar *bar : w.findChildren<QTabBar *>()) {
+            if (bar->count() == count && bar->isVisible()
+                && bar->objectName() != QLatin1String("qt_tabwidget_tabbar"))
+                return bar;
+        }
+        return nullptr;
+    }
 
 private slots:
+    // A session written by one case is restored by the next window any case builds. The
+    // cases that write one clear it on their way out; this clears it on the way IN as well,
+    // so an assertion that returned early cannot leave it for whichever case runs next.
+    void init()
+    {
+        QSettings settings;
+        settings.remove(QStringLiteral("session"));
+        settings.sync();
+    }
     void tabbedPanesSuppressTheirTitleText();
     void aPaneAloneKeepsItsTitleText();
     void titleBarCannotSimplyBeHidden();
@@ -136,15 +186,23 @@ private slots:
     void aPaneClosedBeforeTabIsStillClosedAfterIt();
     void openingOnePaneWhileTheyAreHiddenLeavesTheRestAway();
     void tabDoesNothingWhenNoPaneIsOpen();
-    void theHideItemIsAlwaysLive();
+    void theHideItemIsLiveWheneverALogIsOpen();
     void panesHiddenAtQuitAreBackAtTheNextLaunch();
+    void noLogOpenMeansNoPanesAndALogBringsThemBack();
+    void thePanesComeBackAsTheyWereAfterTheLastLogCloses();
+    void quittingWithNoLogOpenKeepsThePaneLayout();
+    void onTheWelcomePageTabMovesFocusAndHideAllPanesIsGreyed();
+    void tabModeSurvivesTheLastLogClosing();
 };
 
 void TestPaneChrome::tabbedPanesSuppressTheirTitleText()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
 
     // The shipped arrangement: every pane this build has, in one tab group on the right.
@@ -174,9 +232,12 @@ void TestPaneChrome::tabbedPanesSuppressTheirTitleText()
 
 void TestPaneChrome::aPaneAloneKeepsItsTitleText()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
 
     QDockWidget *filters = paneDock(w, "filtersDock");
@@ -329,20 +390,6 @@ void TestPaneChrome::theFiltersTabIsMarkedWhileFiltersAreInForce()
     // And back, so the marker tracks the state rather than latching on the first filter.
     pane->clearAll();
     QTRY_COMPARE(filters->windowTitle(), plain);
-}
-
-// A log that is written in the application's default log4cplus pattern, so opening it
-// needs no format dialog.
-static bool writeDefaultLog(const QString &path)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly))
-        return false;
-    for (int i = 0; i < 8; ++i) {
-        f.write(QStringLiteral("2026-07-21 10:00:0%1,000 [main] INFO  sub.%2 - line\n")
-                    .arg(i).arg(i % 2).toUtf8());
-    }
-    return true;
 }
 
 // View ▸ Clear Filters is the ONLY way back to an unfiltered view, the pane having no
@@ -607,10 +654,13 @@ void TestPaneChrome::aRunClickOrATimestampModeChangeIsNotAnEditToTheRules()
 
 void TestPaneChrome::tabTakesThePanesAwayAndTabBringsThemBack()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
 
     const QStringList names = paneDockNames();
@@ -637,10 +687,13 @@ void TestPaneChrome::tabTakesThePanesAwayAndTabBringsThemBack()
 
 void TestPaneChrome::thePanesComeBackToTheSameTabWithTheSameOneInFront()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
 
     // Not the one the window raises for itself: a restore that simply showed the docks
@@ -685,10 +738,13 @@ void TestPaneChrome::thePanesComeBackToTheSameTabWithTheSameOneInFront()
 
 void TestPaneChrome::aPaneClosedBeforeTabIsStillClosedAfterIt()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
 
     QDockWidget *runs = paneDock(w, QStringLiteral("runsDock"));
@@ -713,10 +769,13 @@ void TestPaneChrome::aPaneClosedBeforeTabIsStillClosedAfterIt()
 
 void TestPaneChrome::openingOnePaneWhileTheyAreHiddenLeavesTheRestAway()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
 
     pressTab(w);
@@ -752,10 +811,13 @@ void TestPaneChrome::openingOnePaneWhileTheyAreHiddenLeavesTheRestAway()
 
 void TestPaneChrome::tabDoesNothingWhenNoPaneIsOpen()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
 
     for (const QString &name : paneDockNames())
@@ -777,25 +839,43 @@ void TestPaneChrome::tabDoesNothingWhenNoPaneIsOpen()
         QVERIFY2(!paneDock(w, name)->isVisible(), qPrintable(name));
 }
 
-void TestPaneChrome::theHideItemIsAlwaysLive()
+void TestPaneChrome::theHideItemIsLiveWheneverALogIsOpen()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     MainWindow w;
     w.resize(1000, 700);
     w.show();
+    QVERIFY(openALog(w, dir));
     QTest::qWait(50);
-    // With no log open, which is where a disabled action would be most tempting: a
-    // disabled QAction swallows its shortcut with no feedback, and Tab always has an
-    // answer to give. (Find and Restart App carry the same rule.)
+    // A disabled QAction swallows its shortcut with no feedback, and with a log open Tab
+    // always has an answer to give. (Find and Restart App carry the same rule.) The one
+    // carve-out — no log open, where the action gives the key up as well as greying — is
+    // onTheWelcomePageTabMovesFocusAndHideAllPanesIsGreyed below.
     QVERIFY(hidePanesAction(w)->isEnabled());
+    QCOMPARE(hidePanesAction(w)->shortcut(), QKeySequence(Qt::Key_Tab));
+
+    // And it comes BACK live: the carve-out is undone when a log opens again, not merely
+    // entered when the last one closes.
+    auto *closeTab = w.findChild<QAction *>(QStringLiteral("closeTabAction"));
+    QVERIFY(closeTab);
+    closeTab->trigger();
+    QTRY_VERIFY(!hidePanesAction(w)->isEnabled());
+    QVERIFY(openALog(w, dir));
+    QTRY_VERIFY(hidePanesAction(w)->isEnabled());
+    QCOMPARE(hidePanesAction(w)->shortcut(), QKeySequence(Qt::Key_Tab));
 }
 
 void TestPaneChrome::panesHiddenAtQuitAreBackAtTheNextLaunch()
 {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
     {
         MainWindow w;
         w.resize(1000, 700);
         w.show();
         QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(openALog(w, dir));
         QTest::qWait(50);
         pressTab(w);
         QTest::qWait(50);
@@ -808,24 +888,296 @@ void TestPaneChrome::panesHiddenAtQuitAreBackAtTheNextLaunch()
     // Tab is a gesture for clearing the screen for a minute, not a way of saying how the
     // application opens from then on. What the session must have recorded is the layout
     // as it stood before the panes went away.
+    //
+    // The log was open at the quit, so the session brings its tab back — which is what puts
+    // the panes on screen at all, a window with no log open having none (SPEC.md §3).
     {
         MainWindow w2;
         w2.resize(1000, 700);
         w2.show();
+        auto *tabs = w2.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+        QVERIFY(tabs);
+        QTRY_COMPARE(tabs->count(), 1);
         QTest::qWait(50);
         for (const QString &name : paneDockNames())
             QVERIFY2(paneDock(w2, name)->isVisible(), qPrintable(name));
         QVERIFY(!hidePanesAction(w2)->isChecked());
     }
 
-    // This is the only case in the file that writes a session, and the cases after it
-    // build a MainWindow of their own — which would restore it. QtTest runs the functions
-    // in the order they are named (tests/shuffle_cases.py permutes them), so "after it"
-    // is not a fixed set: the case cleans up after itself rather than relying on where it
-    // sits. clearLogSettings() does NOT cover this — the session is a QSettings group.
+    // This case writes a session, and the cases after it build a MainWindow of their own —
+    // which would restore it. QtTest runs the functions in the order they are named
+    // (tests/shuffle_cases.py permutes them), so "after it" is not a fixed set: the case
+    // cleans up after itself rather than relying on where it sits, and init() clears it
+    // again in case an assertion above returned before getting here. clearLogSettings()
+    // does NOT cover this — the session is a QSettings group.
     QSettings settings;
     settings.remove(QStringLiteral("session"));
     settings.sync();
+}
+
+// --- No log open: the panes are put away (SPEC.md §3, §8) -----------------
+//
+// The panes describe a log — its filters, its rules, its runs — and with none open each is
+// bound to nothing. So the welcome page has the window to itself, and the panes come back,
+// as they were, when a log opens. It is the SECOND reason for the panes to be away, beside
+// Tab's, and the two share one saveState() blob: that sharing is what the cases below are
+// about as much as the hiding is.
+
+void TestPaneChrome::noLogOpenMeansNoPanesAndALogBringsThemBack()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    MainWindow w;
+    // Wide on purpose: a third of 1000 px is below the tabbed panes' own minimum width, so
+    // there the sizing below is clamped to that minimum and cannot be told from not having
+    // run at all.
+    w.resize(1800, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QTest::qWait(50);
+
+    // Nothing open: no pane on screen, and none can be summoned from View ▸ Panes —
+    // there is nothing for it to describe.
+    for (const QString &name : paneDockNames()) {
+        QVERIFY2(!paneDock(w, name)->isVisible(), qPrintable(name));
+        QVERIFY2(!paneDock(w, name)->toggleViewAction()->isEnabled(), qPrintable(name));
+    }
+
+    // A log opens: every pane is back, tabbed as it shipped, and summonable again.
+    QVERIFY(openALog(w, dir));
+    QTest::qWait(50);
+    for (const QString &name : paneDockNames()) {
+        QDockWidget *dock = paneDock(w, name);
+        QVERIFY2(dock->isVisible(), qPrintable(name));
+        QVERIFY2(PaneTitleStyle::isTabbedWithAnother(dock), qPrintable(name));
+        QVERIFY2(dock->toggleViewAction()->isEnabled(), qPrintable(name));
+    }
+
+    // AT A THIRD OF THE WINDOW, which is the first-open sizing — and the half of this case
+    // that is about ORDER. The panes were put away before this log opened, so the sizing has
+    // to run after they are back: sized while hidden, resizeDocks() does nothing, the flag
+    // still says the proportions were chosen, and the panes come back at their size hints.
+    QDockWidget *filters = paneDock(w, QStringLiteral("filtersDock"));
+    const int third = w.width() / 3;
+    QVERIFY2(qAbs(filters->width() - third) <= 12,
+             qPrintable(QStringLiteral("the panes opened %1 px wide, a third is %2")
+                            .arg(filters->width())
+                            .arg(third)));
+
+    // The last log closes: away again. And back with the next.
+    auto *closeTab = w.findChild<QAction *>(QStringLiteral("closeTabAction"));
+    QVERIFY(closeTab);
+    closeTab->trigger();
+    for (const QString &name : paneDockNames())
+        QTRY_VERIFY2(!paneDock(w, name)->isVisible(), qPrintable(name));
+
+    QVERIFY(openALog(w, dir));
+    QTest::qWait(50);
+    for (const QString &name : paneDockNames())
+        QVERIFY2(paneDock(w, name)->isVisible(), qPrintable(name));
+}
+
+void TestPaneChrome::thePanesComeBackAsTheyWereAfterTheLastLogCloses()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(openALog(w, dir));
+    QTest::qWait(50);
+
+    // The arrangement Tab's own case puts back, for the same reasons: a pane in front that
+    // is not the one the window raises for itself, a width the reader chose, and a pane the
+    // reader closed.
+    QDockWidget *runs = paneDock(w, QStringLiteral("runsDock"));
+    QDockWidget *highlighters = paneDock(w, QStringLiteral("highlightersDock"));
+    QDockWidget *filters = paneDock(w, QStringLiteral("filtersDock"));
+    QVERIFY(runs && highlighters && filters);
+    runs->raise();
+    highlighters->toggleViewAction()->trigger(); // closed, the way a reader closes one
+    QTest::qWait(50);
+    QVERIFY(!highlighters->isVisible());
+    w.resizeDocks({filters}, {w.width() / 4}, Qt::Horizontal);
+    QTest::qWait(50);
+    QTabBar *bar = paneTabBar(w, paneDockNames().size() - 1);
+    QVERIFY(bar);
+    const QString wasInFront = bar->tabText(bar->currentIndex());
+    const int wasWidth = filters->width();
+
+    auto *closeTab = w.findChild<QAction *>(QStringLiteral("closeTabAction"));
+    QVERIFY(closeTab);
+    closeTab->trigger();
+    QTRY_VERIFY(!filters->isVisible());
+
+    QVERIFY(openALog(w, dir));
+    QTest::qWait(100);
+
+    QTabBar *back = paneTabBar(w, paneDockNames().size() - 1);
+    QVERIFY(back);
+    QCOMPARE(back->tabText(back->currentIndex()), wasInFront);
+    QVERIFY(!highlighters->isVisible());
+    QVERIFY2(qAbs(filters->width() - wasWidth) <= 1,
+             qPrintable(QStringLiteral("width came back %1, was %2")
+                            .arg(filters->width())
+                            .arg(wasWidth)));
+}
+
+void TestPaneChrome::quittingWithNoLogOpenKeepsThePaneLayout()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    int wasWidth = 0;
+    {
+        MainWindow w;
+        w.resize(1000, 700);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(openALog(w, dir));
+        QTest::qWait(50);
+        QDockWidget *filters = paneDock(w, QStringLiteral("filtersDock"));
+        QVERIFY(filters);
+        w.resizeDocks({filters}, {w.width() / 4}, Qt::Horizontal);
+        QTest::qWait(50);
+        wasWidth = filters->width();
+
+        // Close All, then quit from the welcome page — the ordinary way to end a session.
+        auto *closeAll = w.findChild<QAction *>(QStringLiteral("closeAllAction"));
+        QVERIFY(closeAll);
+        closeAll->trigger();
+        QTRY_VERIFY(!filters->isVisible());
+        w.close(); // closeEvent -> saveSession
+        QTest::qWait(50);
+    }
+
+    // What the session recorded is the layout from BEFORE the panes were put away. Recorded
+    // as it stood at the quit — four hidden docks — the next launch would put them away for
+    // the welcome page, and the blob it then replays when a log opens would be that same
+    // record: no panes for good, with nothing on screen to say why.
+    {
+        MainWindow w2;
+        w2.resize(1000, 700);
+        w2.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w2));
+        QTest::qWait(50);
+        QDockWidget *filters = paneDock(w2, QStringLiteral("filtersDock"));
+        QVERIFY(filters);
+        QVERIFY(!filters->isVisible()); // the welcome page, still
+
+        // The blob for this was taken in the constructor, before show() — the round trip
+        // through a window that had never been laid out is the other half of the case.
+        QVERIFY(openALog(w2, dir));
+        QTest::qWait(100);
+        for (const QString &name : paneDockNames())
+            QVERIFY2(paneDock(w2, name)->isVisible(), qPrintable(name));
+        QVERIFY2(qAbs(filters->width() - wasWidth) <= 1,
+                 qPrintable(QStringLiteral("width came back %1, was %2")
+                                .arg(filters->width())
+                                .arg(wasWidth)));
+    }
+
+    QSettings settings;
+    settings.remove(QStringLiteral("session"));
+    settings.sync();
+}
+
+void TestPaneChrome::onTheWelcomePageTabMovesFocusAndHideAllPanesIsGreyed()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QTest::qWait(50);
+
+    // Greyed AND holding no key. The rule this is the one exception to — never disable the
+    // action, because a disabled QAction swallows its shortcut — is kept by the second half:
+    // with no shortcut there is nothing to swallow.
+    //
+    // THE SHORTCUT ASSERTION IS THE GUARD, not the focus check below. Measured on Qt 6.10:
+    // with the drop taken out and the action merely greyed, Tab still moved the focus and
+    // every other line of this case passed. The floor is 6.4, where that is unmeasured, so
+    // the drop stays and this line is what notices it going.
+    QVERIFY(!hidePanesAction(w)->isEnabled());
+    QVERIFY(hidePanesAction(w)->shortcut().isEmpty());
+
+    // So Tab moves the focus round the welcome page, which it could never do before. THROUGH
+    // THE QWindow, tst_configeditor's rule: keyClick on a widget sends the ShortcutOverride
+    // to that widget and skips the shortcut dispatch, which is exactly the path that decides
+    // whether an action takes the key.
+    auto *welcome = w.findChild<QWidget *>(QStringLiteral("welcomeView"));
+    auto *open = w.findChild<QWidget *>(QStringLiteral("welcomeOpen"));
+    QVERIFY(welcome && open);
+    open->setFocus();
+    QTRY_COMPARE(QApplication::focusWidget(), open);
+    QTest::keyClick(w.windowHandle(), Qt::Key_Tab);
+    QTest::qWait(50);
+    QWidget *now = QApplication::focusWidget();
+    QVERIFY2(now && now != open, "Tab did not move the focus on the welcome page");
+    QVERIFY2(welcome->isAncestorOf(now),
+             qPrintable(QStringLiteral("Tab moved the focus off the page, to %1")
+                            .arg(now->objectName())));
+    for (const QString &name : paneDockNames())
+        QVERIFY2(!paneDock(w, name)->isVisible(), qPrintable(name));
+
+    // THE CONTROL: with a log open, the same key on the same path reaches the action — so
+    // what the welcome half shows is the action letting go, not a Tab that reached nothing.
+    QVERIFY(openALog(w, dir));
+    QTest::qWait(50);
+    QVERIFY(hidePanesAction(w)->isEnabled());
+    auto *tabs = w.findChild<QTabWidget *>(QStringLiteral("documentTabs"));
+    QVERIFY(tabs);
+    if (QWidget *page = tabs->currentWidget())
+        page->setFocus();
+    QTest::qWait(50);
+    QTest::keyClick(w.windowHandle(), Qt::Key_Tab);
+    QTest::qWait(50);
+    for (const QString &name : paneDockNames())
+        QVERIFY2(!paneDock(w, name)->isVisible(), qPrintable(name));
+    QVERIFY(hidePanesAction(w)->isChecked());
+}
+
+void TestPaneChrome::tabModeSurvivesTheLastLogClosing()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(openALog(w, dir));
+    QTest::qWait(50);
+
+    pressTab(w);
+    QTest::qWait(50);
+    QVERIFY(hidePanesAction(w)->isChecked());
+
+    // The last log closes with the panes cleared by Tab. The two reasons overlap here, and
+    // the mode is the reader's: it is still ticked on the welcome page, greyed or not.
+    auto *closeTab = w.findChild<QAction *>(QStringLiteral("closeTabAction"));
+    QVERIFY(closeTab);
+    closeTab->trigger();
+    QTRY_VERIFY(!hidePanesAction(w)->isEnabled());
+    QVERIFY(hidePanesAction(w)->isChecked());
+
+    // A log opens: the welcome page's reason has gone, Tab's has not, so the panes stay
+    // away — one blob taken at the first reason and replayed at the last, never replayed
+    // when only one of the two has gone.
+    QVERIFY(openALog(w, dir));
+    QTest::qWait(50);
+    for (const QString &name : paneDockNames())
+        QVERIFY2(!paneDock(w, name)->isVisible(), qPrintable(name));
+    QVERIFY(hidePanesAction(w)->isChecked());
+
+    // And Tab brings them back, all of them, from the blob taken before EITHER reason.
+    pressTab(w);
+    QTest::qWait(100);
+    for (const QString &name : paneDockNames())
+        QVERIFY2(paneDock(w, name)->isVisible(), qPrintable(name));
+    QVERIFY(!hidePanesAction(w)->isChecked());
 }
 
 int main(int argc, char *argv[])

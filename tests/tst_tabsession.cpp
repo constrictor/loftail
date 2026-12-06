@@ -283,10 +283,17 @@ void TestTabSession::namedFilesReplaceTheSessionsTabsAndKeepItsShell()
     QCOMPARE(tabs(w)->count(), 1);
     QCOMPARE(tabTitles(w), QStringList({QStringLiteral("c.log")}));
 
-    // ...while the pane the user put away is still away.
+    // ...while the pane the user put away is still away...
     auto *runs = w.findChild<QDockWidget *>(QStringLiteral("runsDock"));
     QVERIFY(runs);
     QVERIFY(!runs->isVisible());
+    // ...and one they left open is back. A launch naming files restores no tabs, so the
+    // window puts every pane away for the welcome page in its constructor and brings the
+    // session's arrangement back when c.log opens. Without this line the case above passes
+    // just as well against panes that never came back at all.
+    auto *filters = w.findChild<QDockWidget *>(QStringLiteral("filtersDock"));
+    QVERIFY(filters);
+    QVERIFY(filters->isVisible());
 
     // And the session is not damaged in passing: it is rewritten at the next quit
     // with what is actually open, exactly as any other launch would.

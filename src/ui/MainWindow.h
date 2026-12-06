@@ -705,15 +705,28 @@ private:
     // group and WHICH PANE WAS IN FRONT all ride on it, and the last of those has no
     // public getter to read it off.
     void toggleAllPanes();
+    // The panes go away for one of TWO reasons — Tab, and no log being open — and both
+    // share one blob. These are the two edges: stashPanes() takes the blob and hides every
+    // dock when the first reason arrives, replayPanes() puts the blob back when the last
+    // one goes. Neither touches m_layoutRestored (see the member).
+    void stashPanes();
+    void replayPanes();
+    bool panesAway() const { return m_panesHidden || m_panesSetAside; }
+    // No log open: the panes describe a log and there is none, so they are put away and
+    // Tab goes back to moving the focus (SPEC.md §3, §8). Called from updateEmptyState(),
+    // which already runs at every point a log view comes or goes.
+    void setPanesSetAside(bool aside);
     // A layout blob may bring back a floating pane on a platform that cannot place one.
     // Extracted so the session restore and the Tab restore enforce it in one shape.
     void unfloatPanesIfPlatformForbids();
-    // What the session should record about the panes: the blob taken before they were
-    // hidden while the mode is on, and the live one otherwise. THE ONE PLACE that makes
-    // Tab a gesture rather than a preference.
+    // What the session should record about the panes: the blob taken before they went
+    // away while they are away — for either reason — and the live one otherwise. THE ONE
+    // PLACE that makes Tab a gesture rather than a preference, and that keeps a quit from
+    // the welcome page from recording four hidden docks.
     QByteArray persistableWindowState() const;
-    // Show the "no file open" notice when there are no documents and the tabs
-    // otherwise; the two share the central widget through a stack.
+    // Show the welcome page when the well is empty and the tabs otherwise; the two share
+    // the central widget through a stack. Also puts the panes away while no LOG is open
+    // (setPanesSetAside()), which is why createView() calls it before its first-open sizing.
     void updateEmptyState();
 
     // Every log view, in the order its tab sits on the bar.
@@ -904,6 +917,11 @@ private:
     // a blob is only ever data.
     QAction    *m_hidePanesAction = nullptr;
     bool        m_panesHidden = false;
+    // The second reason the panes are away: no log is open (setPanesSetAside()). It and
+    // m_panesHidden are INDEPENDENT — Tab mode survives the last log closing and is still
+    // on when the next one opens — and they share the one blob below, which is taken when
+    // the first of the two arrives and replayed when the last one goes (panesAway()).
+    bool        m_panesSetAside = false;
     QByteArray  m_panesPreHideState;                        // saveState() as it stood
     QDockWidget *m_filtersDock = nullptr;                   // marked while filters are in force
     QDockWidget *m_highlightersDock = nullptr;              // marked while rules are present
@@ -936,10 +954,11 @@ private:
     // True once a saved pane layout has been applied (or once first-run proportions
     // have been chosen), so the first-open sizing never overrides a restored layout.
     //
-    // ONLY THOSE TWO MAY SET IT. toggleAllPanes()'s restore is a restoreState() as well
-    // and must not: the blob it replays may be the default layout from before any file
-    // was open, so marking the layout "decided" there suppresses the one-third sizing
-    // for the life of the window.
+    // ONLY THOSE TWO MAY SET IT. replayPanes() is a restoreState() as well and must not:
+    // the blob it replays may be the default layout from before any file was open — which
+    // is exactly what it is the first time a log opens on a fresh install, the panes
+    // having been put away for the welcome page — so marking the layout "decided" there
+    // suppresses the one-third sizing for the life of the window.
     bool m_layoutRestored = false;
 
     // THE SETTINGS TREE (M20, SPEC.md §4): the defaults, the ordered file patterns and
