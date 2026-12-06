@@ -1154,11 +1154,24 @@ void LogView::invalidateDensityRules()
 
 qreal LogView::scrollFractionOfRow(int r) const
 {
+    if (recordCount() <= 0)
+        return 0.0;
+    const int row = qBound(0, r, recordCount() - 1);
+    return scrollFractionOfLine(mapLineOfRecord(row));
+}
+
+qreal LogView::scrollFractionOfLine(qint64 line) const
+{
     const qint64 total = mapTotalLines();
     if (total <= 0 || recordCount() <= 0)
         return 0.0;
-    const int row = qBound(0, r, recordCount() - 1);
-    return qBound(0.0, qreal(mapLineOfRecord(row)) / qreal(total), 1.0);
+    return qBound(0.0, qreal(line) / qreal(total), 1.0);
+}
+
+int LogView::viewportCentreLineOffset() const
+{
+    // recordAtViewportY()'s own arithmetic at the viewport's middle pixel.
+    return (viewport()->height() / 2) / lineHeight();
 }
 
 qint64 LogView::digestContentLines(bool *capped) const

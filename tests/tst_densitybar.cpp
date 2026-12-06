@@ -415,8 +415,12 @@ private slots:
         const QRect thumb = s->thumbRect();
         QVERIFY2(band.first <= thumb.bottom() && band.second >= thumb.top(),
                  "the mark and the thumb showing that record are in different places");
-        // And specifically at its TOP, not merely somewhere along a viewport-tall thumb.
-        QVERIFY(qAbs(band.first - thumb.top()) <= 6);
+        // And in its UPPER half, at or above the centre line — not merely somewhere along
+        // a viewport-tall thumb. Not at its top to the pixel: where the floor stretches a
+        // thumb the stretch is split equally above and below the exact band, so the record
+        // at the top of the viewport sits half the stretch below the drawn top.
+        QVERIFY(band.first >= thumb.top() - 1);
+        QVERIFY(band.first <= s->centreLineY());
     }
 
     // Find marks go in their own lane, and arming Find must not throw away the rule
@@ -868,6 +872,141 @@ private slots:
         const auto margins = thumbMargins(s);
         QVERIFY2(margins.first >= 0, "the thumb was not drawn at all");
         QCOMPARE(margins.first, margins.second);
+    }
+
+    // --- the centre line (SPEC.md §5, ARCHITECTURE.md §7.1.7) -----------------------
+    //
+    // The thumb carries a line level with the middle of the viewport, and the whole of
+    // its use is to be read against the marks beside it: a mark on the line is the record
+    // in the middle of the screen. That is only true if the two agree to the PIXEL, which
+    // is why both cases take their expectation from the file that was written and the
+    // marks that were rendered, never from the function placing the line.
+
+    // Scroll so that `record` (single-line records, so a record IS a line) is the one
+    // painted under the viewport's middle pixel.
+    static void centreOnRecord(MainWindow &w, int record)
+    {
+        LogView *v = logView(w);
+        const int offset = (v->viewport()->height() / 2) / v->lineHeight();
+        v->verticalScrollBar()->setValue(record - offset);
+        QCoreApplication::processEvents();
+    }
+
+    // The colour down one pixel column of the bar, one entry per row.
+    static QList<QRgb> columnAt(DensityScrollBar *s, int x)
+    {
+        const QImage img = s->grab().toImage();
+        QList<QRgb> out;
+        for (int y = 0; y < img.height(); ++y)
+            out.append(img.pixel(x, y));
+        return out;
+    }
+
+    void theCentreLineIsLevelWithTheMarkOfTheRecordInTheMiddleOfTheView()
+    {
+        const QString path = m_dir.filePath(QStringLiteral("line.log"));
+        // Few enough single-line records that every one is more than a pixel of bar, so
+        // "the record's band" is a band and not a share of a bucket.
+        constexpr int kRecords = 200;
+        constexpr int kFatal = 120;
+        writeLog(path, kRecords, kFatal);
+        MainWindow w;
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        openAndSettle(w, path, kRecords);
+
+        LogView *v = logView(w);
+        DensityScrollBar *s = bar(w);
+        const QRect track = s->trackRect();
+        const int h = track.height();
+        QVERIFY2(qreal(h) / kRecords >= 2.0, "records are under two pixels: nothing to resolve");
+        QVERIFY2(v->verticalScrollBar()->maximum() > 0, "the log does not scroll");
+
+        // The FATAL's mark as RENDERED, with the thumb parked at the far end, and the band
+        // the file says it must occupy: 200 one-line records, the FATAL the 121st.
+        v->verticalScrollBar()->setValue(v->verticalScrollBar()->maximum());
+        QCoreApplication::processEvents();
+        const auto band = rulesBand(s);
+        QVERIFY2(band.first >= 0, "the seeded FATAL rule marked nothing at all");
+        const int fileTop = track.top() + int(qreal(kFatal) / kRecords * h);
+        const int fileBottom =
+            qMax(track.top() + int(qreal(kFatal + 1) / kRecords * h), fileTop + 2); // exclusive
+
+        // Now the FATAL is the record in the middle of the view: the line crosses its mark.
+        centreOnRecord(w, kFatal);
+        const int lineY = s->centreLineY();
+        QVERIFY2(lineY >= fileTop && lineY < fileBottom,
+                 "the centre line is not level with the mark of the record mid-view");
+        QVERIFY2(lineY >= band.first && lineY <= band.second,
+                 "the centre line misses the rendered mark of the record mid-view");
+        const QRect thumb = s->thumbRect();
+        QVERIFY(lineY > thumb.top() && lineY < thumb.bottom());
+
+        // And it is DRAWN there, one pixel high: where no mark is near, the rows either
+        // side of it are the same translucent thumb and the line's own row is not.
+        centreOnRecord(w, 60);
+        const int quietY = s->centreLineY();
+        const QList<QRgb> col = columnAt(s, s->width() / 2);
+        QVERIFY(quietY > s->thumbRect().top() + 1 && quietY < s->thumbRect().bottom() - 1);
+        QCOMPARE(col.at(quietY - 1), col.at(quietY + 1));
+        QVERIFY2(col.at(quietY) != col.at(quietY - 1), "no centre line is drawn");
+    }
+
+    // On a long log the thumb is held at kMinThumbPx and its stretch is split equally
+    // either side of the exact band, so the line is at the thumb's centre AND at the
+    // exact position. Anchored at its top, the thumb's middle sat several pixels below
+    // what the view shows — which is what this fails on. The drag and the click are
+    // re-based on the exact band too, or a grab would jump by the padding.
+    void aThumbHeldAtItsMinimumHeightIsCentredOnTheLine()
+    {
+        const QString path = m_dir.filePath(QStringLiteral("floor.log"));
+        constexpr int kRecords = 4000;
+        constexpr int kFatal = 2000;
+        writeLog(path, kRecords, kFatal);
+        MainWindow w;
+        w.resize(900, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        openAndSettle(w, path, kRecords);
+
+        LogView *v = logView(w);
+        DensityScrollBar *s = bar(w);
+        const QRect track = s->trackRect();
+        scrollToTop(w);
+        const auto band = rulesBand(s);
+        QVERIFY2(band.first >= 0, "the seeded FATAL rule marked nothing at all");
+
+        centreOnRecord(w, kFatal);
+        const QRect thumb = s->thumbRect();
+        // Precondition: the floor is what sized it, or this case tests nothing.
+        const qreal exactH = qreal(v->verticalScrollBar()->pageStep()) / kRecords * track.height();
+        QVERIFY2(thumb.height() > exactH + 6, "the thumb is not held at its floor");
+
+        const int lineY = s->centreLineY();
+        QVERIFY2(qAbs(thumb.center().y() - lineY) <= 1, "the floored thumb is not centred on the line");
+        QVERIFY2(lineY >= band.first && lineY <= band.second,
+                 "the centre line misses the rendered mark of the record mid-view");
+
+        // A grab on the line that does not move does not scroll.
+        QScrollBar *sb = v->verticalScrollBar();
+        const int before = sb->value();
+        const QPoint grab(s->width() / 2, lineY);
+        QTest::mousePress(s, Qt::LeftButton, Qt::NoModifier, grab);
+        QCOMPARE(sb->value(), before);
+        QTest::mouseMove(s, grab);
+        QCOMPARE(sb->value(), before);
+        // And a drag moves it one-for-one with the pointer.
+        QTest::mouseMove(s, grab + QPoint(0, 40));
+        const qreal linesPerPx = qreal(kRecords) / track.height();
+        QVERIFY(qAbs((sb->value() - before) - 40 * linesPerPx) <= linesPerPx + 1);
+        QTest::mouseRelease(s, Qt::LeftButton, Qt::NoModifier, grab + QPoint(0, 40));
+
+        // A click away from the thumb lands the clicked place ON the line.
+        const int target = track.top() + track.height() / 5;
+        QVERIFY(target < s->thumbRect().top());
+        QTest::mouseClick(s, Qt::LeftButton, Qt::NoModifier, QPoint(s->width() / 2, target));
+        QVERIFY2(qAbs(s->centreLineY() - target) <= 1, "the clicked place is not on the line");
     }
 };
 
