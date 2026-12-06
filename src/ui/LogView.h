@@ -26,6 +26,8 @@
 #include "LogSegment.h"
 
 #include <QAbstractScrollArea>
+#include <QElapsedTimer>
+#include <QRegion>
 #include <QVector>
 
 #include <functional>
@@ -239,6 +241,16 @@ public:
     void setFindMatcher(const TextMatcher &matcher);
     void clearFindMatcher();
     const TextMatcher &findMatcher() const { return m_findMatcher; }
+    // The glow round every mark (SPEC.md §5): whether its slow pulse is running, how
+    // bright it is right now (1 when it is held still), and the viewport area it covers.
+    // Public for the tests.
+    // Off, the marks are the swapped colours alone, exactly as before the glow; a case
+    // reading where TEXT is inked turns it off, a halo being ink that is not text.
+    void setFindGlowEnabled(bool on);
+    bool findGlowEnabled() const { return m_findGlowEnabled; }
+    bool findGlowAnimating() const;
+    qreal findGlowLevel() const;
+    QRegion findGlowArea() const;
 
     // Clipboard actions (SPEC.md §5). Raw yields the records' original bytes; the
     // columns form is tab-separated fields for spreadsheet paste.
@@ -681,6 +693,7 @@ private:
     // selection colour — a wash of the theme's text colour does, in both themes, where a
     // wash of the highlight colour would vanish into it.
     void paintFlash(QPainter &p);
+    void paintFindGlow(QPainter &p);
     QRect flashRect() const; // viewport rect of the flashed record, empty when off screen
 
 public:
@@ -808,6 +821,11 @@ private:
     // The query Find is marking, or empty. The QUERY, not its results: see
     // setFindMatcher(). Costs one small object per view and nothing per record.
     TextMatcher m_findMatcher;
+    // Where the last paint put a mark, viewport coordinates, and the glow's pulse.
+    QRegion       m_markRegion;
+    QTimer       *m_glowTimer = nullptr;
+    QElapsedTimer m_glowClock;
+    bool          m_findGlowEnabled = true;
 
     // Above this many selected records a copy shows progress and offers to cancel
     // (SPEC.md §5, ARCHITECTURE.md §7.1.6).

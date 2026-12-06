@@ -42,7 +42,9 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QPaintEvent>
 #include <QPointer>
@@ -156,6 +158,10 @@ struct CellMark
     const TextMatcher *find = nullptr;
     QColor             bg;   // the record's foreground
     QColor             fg;   // the record's background
+    // Where every marked run landed this paint, in viewport coordinates, so the glow can
+    // be drawn round them and re-asked for on its own (SPEC.md §5). Null where nobody
+    // is collecting.
+    QRegion           *landed = nullptr;
     bool active() const { return find != nullptr; }
 };
 
@@ -173,6 +179,8 @@ void paintMarks(QPainter &p, const QRegion &patches, const CellMark &mark, DrawF
 {
     if (patches.isEmpty())
         return;
+    if (mark.landed)
+        *mark.landed += patches;
     // Every run is filled BEFORE anything is redrawn: a fill issued after a redraw
     // would erase the glyphs of any run it touched.
     for (const QRect &patch : patches)
@@ -1311,6 +1319,9 @@ void LogView::changeEvent(QEvent *event)
     QAbstractScrollArea::changeEvent(event);
     if (event->type() == QEvent::FontChange)
         applyFontChange();
+    // Back in front: a paint is what restarts the Find glow's pulse.
+    else if (event->type() == QEvent::ActivationChange && marking())
+        viewport()->update();
 }
 
 void LogView::applyFontChange()
@@ -1497,7 +1508,9 @@ void LogView::clearFindMatcher()
 void LogView::paintEvent(QPaintEvent *event)
 {
     QPainter p(viewport());
+    m_markRegion = QRegion();
     paintRecords(p, event);
+    paintFindGlow(p);
     paintRotationDividers(p);
     paintFlash(p);
 }
@@ -1538,6 +1551,7 @@ void LogView::paintRecords(QPainter &p, QPaintEvent *event)
             m.find = &m_findMatcher;
             m.bg = fg;
             m.fg = bg;
+            m.landed = &m_markRegion;
         }
         return m;
     };
@@ -2169,6 +2183,106 @@ void LogView::paintFlash(QPainter &p)
     p.drawRect(band.adjusted(1, 1, -1, -1));
 }
 
+namespace {
+// How far the glow reaches past a marked run, and one breath of it. Slow on purpose: a
+// pulse a reader notices from the corner of an eye rather than one that flickers, and
+// the period is what keeps it below anything that reads as blinking.
+constexpr int kFindGlowPx = 4;
+constexpr int kFindGlowPeriodMs = 2000;
+constexpr int kFindGlowTickMs = 50;
+} // namespace
+
+qreal LogView::findGlowLevel() const
+{
+    // Only a pulse that is running varies: a window in the background holds the glow at
+    // its brightest, which is also what makes a still render the same at any instant.
+    if (!m_glowTimer || !m_glowTimer->isActive())
+        return 1.0;
+    const qint64 t = m_glowClock.elapsed() % kFindGlowPeriodMs;
+    const qreal wave = 0.5 - 0.5 * qCos(2.0 * M_PI * qreal(t) / kFindGlowPeriodMs);
+    return 0.3 + 0.7 * wave;
+}
+
+void LogView::setFindGlowEnabled(bool on)
+{
+    if (m_findGlowEnabled == on)
+        return;
+    m_findGlowEnabled = on;
+    if (!on && m_glowTimer)
+        m_glowTimer->stop();
+    viewport()->update();
+}
+
+bool LogView::findGlowAnimating() const
+{
+    return m_glowTimer && m_glowTimer->isActive();
+}
+
+QRegion LogView::findGlowArea() const
+{
+    QRegion area;
+    for (const QRect &r : m_markRegion)
+        area += r.adjusted(-kFindGlowPx - 1, -kFindGlowPx - 1, kFindGlowPx + 1, kFindGlowPx + 1);
+    return area.intersected(viewport()->rect());
+}
+
+// A halo round every marked run (SPEC.md §5). The swapped colours say WHERE the match is
+// but can be lost among the rule colours of a busily highlighted log; a glow is a cue no
+// rule can wear. It is drawn OUTSIDE the runs only — clipped away from them — so the
+// marked text keeps exactly the contrast the swap gave it, and it is in a fixed warm
+// colour rather than a palette role, the selection band being Highlight and the marks
+// themselves being the record's own text colour.
+void LogView::paintFindGlow(QPainter &p)
+{
+    if (m_markRegion.isEmpty() || !m_findGlowEnabled) {
+        if (m_glowTimer)
+            m_glowTimer->stop();
+        return;
+    }
+    // The pulse runs while there is something on screen to pulse and a reader in front
+    // of it; it stops itself the first paint that finds no mark.
+    if (isVisible() && isActiveWindow()) {
+        if (!m_glowTimer) {
+            m_glowTimer = new QTimer(this);
+            m_glowTimer->setInterval(kFindGlowTickMs);
+            connect(m_glowTimer, &QTimer::timeout, this, [this] {
+                if (!marking() || m_markRegion.isEmpty() || !isVisible() || !isActiveWindow()) {
+                    m_glowTimer->stop();
+                    viewport()->update(findGlowArea());
+                    return;
+                }
+                // Only the halos are asked for, never the whole viewport.
+                viewport()->update(findGlowArea());
+            });
+        }
+        if (!m_glowTimer->isActive()) {
+            m_glowClock.start();
+            m_glowTimer->start();
+        }
+    }
+
+    const qreal level = findGlowLevel();
+    QPainterPath layers[kFindGlowPx];
+    for (const QRect &r : m_markRegion)
+        for (int i = 0; i < kFindGlowPx; ++i) {
+            const int grow = i + 1;
+            layers[i].addRoundedRect(QRectF(r.adjusted(-grow, -grow, grow, grow)), grow, grow);
+        }
+
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setClipRegion(QRegion(viewport()->rect()).subtracted(m_markRegion));
+    p.setPen(Qt::NoPen);
+    QColor glow(255, 170, 0);
+    // Layered, so the halo is densest against the run and fades outward.
+    glow.setAlphaF(float(0.4 * level));
+    for (QPainterPath &layer : layers) {
+        layer.setFillRule(Qt::WindingFill);
+        p.fillPath(layer, glow);
+    }
+    p.restore();
+}
+
 void LogView::stopFlash()
 {
     if (m_flash)
@@ -2346,6 +2460,8 @@ void LogView::hideEvent(QHideEvent *event)
     // release, so the drag ends here instead of leaving a timer scrolling a widget
     // nobody is looking at.
     endDrag();
+    if (m_glowTimer)
+        m_glowTimer->stop();
     // A flash nobody saw is not owed when the tab comes back: it marked where a jump
     // landed, and the reader has gone somewhere else since.
     stopFlash();
