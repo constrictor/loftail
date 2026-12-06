@@ -332,6 +332,7 @@ private slots:
     void selectAllTakesEveryRecordAndLeavesTheReaderWhereTheyAre();
     void selectAllStopsAtWhatTheFilterLeftVisible();
     void whatFindMatchedIsMarkedInsideTheRecordsOnScreen();
+    void aMarkGlowsAndTheGlowPulsesOnlyWhileAMarkIsOnScreen();
     void aRuleColouredRecordShowsItsColourAndTheMarkTogether();
     void aMatchStraddlingAWrappedLineIsMarkedOnBothOfThem();
 
@@ -2793,6 +2794,89 @@ void TestLogView::whatFindMatchedIsMarkedInsideTheRecordsOnScreen()
              "the selected, wrapping record did not show the mark");
 }
 
+// The swapped colours say where a match is, but on a log wearing a rule colour on every
+// other row they are one more colour among many (SPEC.md §5). So every mark also wears a
+// glow drawn OUTSIDE the run — never over it, the run's contrast being the swap's — and
+// the glow breathes slowly while a mark is on screen in a window somebody is looking at,
+// and stops, rather than ticking for ever, once nothing is marked.
+void TestLogView::aMarkGlowsAndTheGlowPulsesOnlyWhileAMarkIsOnScreen()
+{
+    if (!aRealFontResolves())
+        QSKIP("no fonts resolve on this platform; where a character landed is unanswerable");
+
+    QTemporaryFile file;
+    QVERIFY(writeLog(file,
+                     "2026-07-21 10:00:00,000 [main] INFO  net.socket - opened the socket\n"
+                     "2026-07-21 10:00:01,000 [main] INFO  net.socket - found a needle here\n"
+                     "2026-07-21 10:00:02,000 [main] INFO  net.socket - closed the socket\n"));
+
+    Document doc;
+    QVERIFY2(doc.open(file.fileName(),
+                      QStringLiteral("%d{%Y-%m-%d %H:%M:%S,%q} [%t] %-5p %c - %m%n"),
+                      Encoding::Utf8, QTimeZone::utc()),
+             qPrintable(doc.lastError()));
+
+    LogModel model(&doc);
+    LogView view(&doc, &model);
+    view.resize(900, 300);
+    view.show();
+    view.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+
+    TextMatcher matcher;
+    matcher.set(QStringLiteral("needle"), /*regex=*/false, Qt::CaseInsensitive);
+    view.setFindMatcher(matcher);
+
+    // With and without the glow, the same instant: the glow is held at full strength
+    // while the pulse is stopped, so the two renders differ by the halo alone.
+    view.setFindGlowEnabled(false);
+    const QImage plain = renderViewport(view);
+    QVERIFY2(!view.findGlowAnimating(), "a glow that is switched off still pulses");
+    view.setFindGlowEnabled(true);
+    const QImage glowing = renderViewport(view);
+    const QRegion area = view.findGlowArea();
+    QVERIFY2(!area.isEmpty(), "the match left no glow area");
+
+    int insideHalo = 0;
+    int elsewhere = 0;
+    for (int y = 0; y < plain.height(); ++y)
+        for (int x = 0; x < plain.width(); ++x) {
+            if (plain.pixel(x, y) == glowing.pixel(x, y))
+                continue;
+            if (area.contains(QPoint(x, y)))
+                ++insideHalo;
+            else
+                ++elsewhere;
+        }
+    QVERIFY2(insideHalo > 20, "the mark wears no glow");
+    QCOMPARE(elsewhere, 0);
+
+    // It breathes: a window in front, a mark on screen, and the level moves over a pulse.
+    QTRY_VERIFY(view.findGlowAnimating());
+    qreal lo = 1.0;
+    qreal hi = 0.0;
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 2200) {
+        lo = qMin(lo, view.findGlowLevel());
+        hi = qMax(hi, view.findGlowLevel());
+        QTest::qWait(40);
+    }
+    QVERIFY2(hi - lo > 0.4, "the glow does not pulse");
+
+    // And it stops once nothing is marked, rather than repainting an empty viewport.
+    view.clearFindMatcher();
+    QTRY_VERIFY(!view.findGlowAnimating());
+    QVERIFY(view.findGlowArea().isEmpty());
+
+    // A query that matches nothing on screen has nothing to glow round.
+    matcher.set(QStringLiteral("absent"), /*regex=*/false, Qt::CaseInsensitive);
+    view.setFindMatcher(matcher);
+    renderViewport(view);
+    QTest::qWait(150);
+    QVERIFY(!view.findGlowAnimating());
+}
+
 void TestLogView::aRuleColouredRecordShowsItsColourAndTheMarkTogether()
 {
     if (!aRealFontResolves())
@@ -4045,6 +4129,9 @@ void TestLogView::aTabbedRecordBreaksWhereItAlwaysDidWhenFindIsArmed()
 
     TextMatcher matcher;
     matcher.set(QStringLiteral("Handler"), /*regex=*/false, Qt::CaseInsensitive);
+    // The glow round a mark is ink that is not text, reaching a few pixels into the rows
+    // either side; what is asked here is where the TEXT breaks.
+    view.setFindGlowEnabled(false);
     view.setFindMatcher(matcher);
     const QImage marked = renderViewport(view);
     const QVector<int> after = lineEnds(marked, band, lh, lines, fill);
