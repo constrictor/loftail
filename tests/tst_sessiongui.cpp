@@ -26,6 +26,7 @@
 #include <QTemporaryDir>
 
 #include <QListWidget>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 
@@ -38,6 +39,7 @@
 #include "LogView.h"
 #include "MainWindow.h"
 #include "RunPane.h"
+#include "RunSplitting.h"
 #include "SessionStore.h"
 
 using namespace loftail;
@@ -312,8 +314,8 @@ void TestSessionGui::missingLastFileRestoresAsWaiting()
 
 void TestSessionGui::runSelectionThroughUiAndPersists()
 {
-    // Drive the real Run pane through MainWindow: type a run-start regexp, Apply, and
-    // confirm the run list populates and the newest run is selected — then relaunch
+    // Drive the real Run pane through MainWindow: its button to Preferences, the
+    // run-start field there, OK — and confirm the run list populates and the newest run is selected — then relaunch
     // and confirm the run-start pattern was remembered per-file (§3a). Self-contained
     // (its own file), and last, so it doesn't disturb the session-pointing tests.
     QTemporaryDir dir;
@@ -331,7 +333,7 @@ void TestSessionGui::runSelectionThroughUiAndPersists()
         f.close();
     }
 
-    // --- Round 1: open, type the pattern, apply -----------------------------
+    // --- Round 1: open, set the pattern in Preferences ----------------------
     {
         MainWindow w;
         w.resize(900, 600);
@@ -342,13 +344,12 @@ void TestSessionGui::runSelectionThroughUiAndPersists()
 
         auto *rp = w.findChild<RunPane *>();
         QVERIFY(rp);
-        auto *edit = rp->findChild<QLineEdit *>();
-        auto *apply = rp->findChild<QPushButton *>();
         auto *runs = rp->findChild<QListWidget *>(QStringLiteral("runList"));
-        QVERIFY(edit && apply && runs);
+        QVERIFY(runs);
 
-        edit->setText(QStringLiteral("RUN START"));
-        apply->click();
+        const RunSplittingResult r = setRunStartThroughPreferences(w, QStringLiteral("RUN START"));
+        QVERIFY2(r.otherModal.isEmpty(), qPrintable(r.otherModal));
+        QVERIFY(r.sawDialog);
         QTest::qWait(50);
 
         QCOMPARE(runs->count(), 5);      // "All runs" + rule + 3 runs
@@ -368,10 +369,11 @@ void TestSessionGui::runSelectionThroughUiAndPersists()
 
         auto *rp = w.findChild<RunPane *>();
         QVERIFY(rp);
-        auto *edit = rp->findChild<QLineEdit *>();
         auto *runs = rp->findChild<QListWidget *>(QStringLiteral("runList"));
-        QVERIFY(edit && runs);
-        QCOMPARE(edit->text(), QStringLiteral("RUN START")); // restored
+        auto *info = rp->findChild<QLabel *>(QStringLiteral("runInfo"));
+        QVERIFY(runs && info);
+        QVERIFY2(info->text().contains(QStringLiteral("RUN START")), // restored
+                 qPrintable(info->text()));
         QCOMPARE(runs->count(), 5);                          // runs re-detected
         // Following comes back as itself and not as the ordinal it happened to resolve
         // to last time: saving that run would restore the session pinned to a run the

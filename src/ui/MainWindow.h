@@ -319,9 +319,6 @@ private slots:
     // recolors rows in place, so no model reset — just a viewport update.
     void applyActiveHighlighters();
 
-    // Run selection (SPEC.md §3a). The run-start pattern changed in the Run pane:
-    // store it in the format (persist it), reconfigure the document, and re-apply.
-    void onRunStartChanged(const QString &pattern, bool regex, bool caseSensitive);
     // A run was chosen in the Run pane (RunPane::kAllRuns == all runs, anything else an
     // ordinal): restrict the view and set follow state (follow only when viewing the
     // newest run or all runs). Picking the run that is LAST also arms the document's
@@ -329,6 +326,10 @@ private slots:
     void onRunSelected(int runIndex);
 
 private:
+    // What Preferences scrolls to and focuses as it opens. The Runs pane's button asks for
+    // the run-start pattern, which the pane shows but no longer edits (SPEC.md §3a).
+    enum class PreferencesReveal { Nothing, RunSplitting };
+    void openPreferences(PreferencesReveal reveal);
     // A live append may have started a NEW run, and a document following the last one
     // (SPEC.md §3a) then has to move onto it. Nothing about that is an append: the
     // previous run's records leave the view wholesale, so this is the same re-apply an

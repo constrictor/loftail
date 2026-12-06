@@ -38,6 +38,7 @@
 #include "HighlighterPane.h"
 #include "MainWindow.h"
 #include "RunPane.h"
+#include "RunSplitting.h"
 
 using namespace loftail;
 
@@ -133,14 +134,14 @@ private:
         }());
     }
 
-    // Split the ACTIVE file into runs through the pane's own field, which is the route
-    // a user has and the one that ends in MainWindow::onRunStartChanged().
+    // Split the ACTIVE file into runs the way a user does — the Runs pane's button, the
+    // run-start field in Preferences, OK — which ends in MainWindow::applySettings().
     static void typeRunPattern(MainWindow &w)
     {
-        auto *pattern = w.findChild<QLineEdit *>(QStringLiteral("runStartPattern"));
-        QVERIFY(pattern);
-        pattern->setText(QString::fromLatin1(kMarker));
-        QTest::keyClick(pattern, Qt::Key_Return);
+        const RunSplittingResult r =
+            setRunStartThroughPreferences(w, QString::fromLatin1(kMarker));
+        QVERIFY2(r.otherModal.isEmpty(), qPrintable(r.otherModal));
+        QVERIFY(r.sawDialog);
     }
 
     static QListWidget *runList(const MainWindow &w)

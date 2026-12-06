@@ -33,6 +33,7 @@
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 
+#include "ConfigReset.h"
 #include "Document.h"
 #include "Highlight.h"
 #include "Palette.h"
@@ -44,6 +45,7 @@
 #include "LogSettingsStore.h"
 #include "MainWindow.h"
 #include "RunPane.h"
+#include "RunSplitting.h"
 #include "UiColors.h"
 
 using namespace loftail;
@@ -113,11 +115,9 @@ private:
         return pane.findChild<QLabel *>(QString::fromLatin1(name));
     }
 
-    // The three cases below are WINDOW-level, and have to be: what they claim is that
-    // ticking a box reaches nothing, and the only place an emission would have an effect
-    // is where it is connected to MainWindow::onRunStartChanged() — which re-splits the
-    // log, persists the pattern into the settings tree and retargets the run selection.
-    // A pane on its own can only show that no signal left it.
+    // The window-level cases below have to be: what they claim is about the route from
+    // the pane's button through Preferences to MainWindow::applySettings(), which is
+    // where a new run-start pattern re-splits the open log.
     QTemporaryDir m_dir;
 
     // A real file carrying the same log the pane cases use, for MainWindow to open.
@@ -158,8 +158,7 @@ private:
 
     // What this log's own stored record says its run-start pattern is — read back through
     // a second store over the same directory, so it is the file on disk being asked and
-    // not the copy the window is holding. Empty when the log has no record at all, which
-    // is what "Apply has not been pressed" looks like.
+    // not the copy the window is holding. Empty when the log has no record at all.
     static QString storedRunStart(const QString &path)
     {
         LogFileStore store(LogFileStore::defaultDir());
@@ -168,14 +167,10 @@ private:
         return s.profile ? s.profile->format.runStartPattern : QString();
     }
 
-    // Every box is reached by object name and clicked as a user would: the labels are
-    // translated prose, and setChecked() would drive the connections without the widget.
-    static void tick(QCheckBox *box)
-    {
-        QTest::mouseClick(box, Qt::LeftButton, Qt::KeyboardModifiers(), box->rect().center());
-    }
-
 private slots:
+    // The window-level cases each close a window, which saves a session the next one
+    // would restore; and a log's run-start pattern outlives its tab. Start each clean.
+    void init();
     void theRunsAreAListWithTheSelectedRunOnIt();
     void pickingTheRunThatIsLastIsHowYouAskToFollowIt();
     void aRuleSeparatesTheWholeFileFromTheRunsUnderIt();
@@ -183,12 +178,11 @@ private slots:
     void theRunListTakesTheSpareHeight();
     void arrowingThroughTheListSelectsARun();
     void repopulatingTheListIsNotAChoice();
-    void thePaneSaysThatThePatternWaitsForApply();
-    void aTypedPatternMakesTheNoteAskForApply();
-    void tickingABoxOnlyAsksForApply();
-    void tickingABoxNeitherResplitsTheLogNorPersistsThePattern();
-    void tickingABoxLeavesAPinnedRunPinned();
     void withNoLogOpenTheListStillExplainsItself();
+    void thePaneEditsNoPatternAndPointsAtPreferencesFromUnderTheList();
+    void theDescriptionNamesThePatternInForce();
+    void theButtonOpensPreferencesWithTheKeyboardInTheRunStartField();
+    void settingTheRunStartInPreferencesResplitsTheOpenLog();
 
     // A run row is three lines — its name, the span it covers, what is outstanding in
     // it (SPEC.md §3a) — and none of that is reachable through the item's own text, so
@@ -200,6 +194,14 @@ private slots:
     void theCountsAreDrawnInTheDefaultLevelColours();
     void theRowsAlternateInABandThatIsVisibleOnThisTheme();
 };
+
+void TestRunPane::init()
+{
+    QSettings s;
+    s.remove(QStringLiteral("session"));
+    s.sync();
+    clearLogSettings();
+}
 
 void TestRunPane::theRunsAreAListWithTheSelectedRunOnIt()
 {
@@ -398,20 +400,23 @@ void TestRunPane::theRunListTakesTheSpareHeight()
     QListWidget *list = runList(pane);
     QVERIFY(list);
     const int list0 = list->height();
-    // The run-start editor is a fixed number of rows and must stay one.
-    const auto boxes = pane.findChildren<QGroupBox *>();
-    QCOMPARE(boxes.size(), 2);
-    const int editor0 = boxes.at(0)->height();
+    // What sits under the list is a fixed number of rows and must stay one.
+    auto *info = label(pane, "runInfo");
+    auto *button = pane.findChild<QPushButton *>(QStringLiteral("runPreferences"));
+    QVERIFY(info && button);
+    const int info0 = info->height();
+    const int button0 = button->height();
     QVERIFY(list0 > 0);
 
     settle(800);
     const int list1 = list->height();
 
     // 400 px more pane is 400 px more list, and none of it anyone else's — which is
-    // what a trailing addStretch(1) under the run box would silently undo.
+    // what an addStretch(1) between the run box and the bottom row would silently undo.
     QVERIFY2(list1 >= list0 + 380,
              qPrintable(QString("list %1 -> %2").arg(list0).arg(list1)));
-    QCOMPARE(boxes.at(0)->height(), editor0);
+    QCOMPARE(info->height(), info0);
+    QCOMPARE(button->height(), button0);
 }
 
 void TestRunPane::arrowingThroughTheListSelectsARun()
@@ -473,199 +478,10 @@ void TestRunPane::repopulatingTheListIsNotAChoice()
     QCOMPARE(spy.size(), 0);
 }
 
-void TestRunPane::thePaneSaysThatThePatternWaitsForApply()
-{
-    // This is the one pane whose edits are not live — the Filters and Highlighters panes
-    // act as the user types — so the difference is stated next to the button that is it,
-    // rather than left for the reader to discover by pressing nothing and waiting.
-    Document doc;
-    QTemporaryFile file;
-    QVERIFY2(openLog(doc, file), qPrintable(doc.lastError()));
-
-    RunPane pane;
-    pane.setDocument(&doc);
-
-    QLabel *note = label(pane, "runApplyNote");
-    QVERIFY(note);
-    QVERIFY(!note->text().isEmpty());
-    // Muted from the palette, so it reads on a dark theme as well as a light one, and
-    // reads as an aside rather than as something that has gone wrong.
-    QCOMPARE(note->styleSheet(),
-             QStringLiteral("color: %1;").arg(mutedColor(pane.palette()).name()));
-}
-
-void TestRunPane::aTypedPatternMakesTheNoteAskForApply()
-{
-    // A note that always says the same thing is read once and never again, so it is
-    // quiet until the field disagrees with the pattern actually in force — which is the
-    // only moment the pane owes the user an instruction.
-    Document doc;
-    QTemporaryFile file;
-    QVERIFY2(openLog(doc, file), qPrintable(doc.lastError()));
-
-    RunPane pane;
-    pane.setDocument(&doc);
-
-    QLabel *note = label(pane, "runApplyNote");
-    auto *edit = pane.findChild<QLineEdit *>(QStringLiteral("runStartPattern"));
-    QVERIFY(note && edit);
-    const QString quiet = note->text();
-
-    edit->setText(QStringLiteral("RUN START o"));
-    const QString asking = note->text();
-    QVERIFY(asking != quiet);
-    QCOMPARE(note->styleSheet(),
-             QStringLiteral("color: %1;").arg(warningColor(pane.palette()).name()));
-
-    // Applying is MainWindow's: it reconfigures the document and refreshes the pane.
-    // The note goes quiet because the field and the matcher agree again, never because
-    // something remembered that a button was pressed.
-    doc.setRunStart(edit->text(), false, Qt::CaseInsensitive);
-    pane.refresh();
-    QCOMPARE(note->text(), quiet);
-
-    // ...and it is measured against the matcher, so a pattern that changes from under
-    // the pane — a rebind, a session restore — asks again with nothing typed.
-    doc.setRunStart(QStringLiteral("RUN START"), false, Qt::CaseInsensitive);
-    pane.refresh();
-    QCOMPARE(note->text(), asking);
-    // ...and the rebuild did not clobber what was typed, which is why it can disagree.
-    QCOMPARE(edit->text(), QStringLiteral("RUN START o"));
-}
-
-void TestRunPane::tickingABoxOnlyAsksForApply()
-{
-    // Apply and Return are the only route out of this pane. Both boxes were once wired
-    // to emitPattern as well, so ticking Regex applied whatever was standing in the
-    // field — which is the one thing this pane exists to make deliberate (SPEC.md §3a).
-    Document doc;
-    QTemporaryFile file;
-    QVERIFY2(openLog(doc, file), qPrintable(doc.lastError()));
-
-    RunPane pane;
-    pane.setDocument(&doc);
-    pane.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&pane));
-
-    auto *edit = pane.findChild<QLineEdit *>(QStringLiteral("runStartPattern"));
-    auto *regex = pane.findChild<QCheckBox *>(QStringLiteral("runStartRegex"));
-    auto *caseBox = pane.findChild<QCheckBox *>(QStringLiteral("runStartCase"));
-    QLabel *note = label(pane, "runApplyNote");
-    QVERIFY(edit && regex && caseBox && note);
-
-    edit->setText(QStringLiteral("RUN START o")); // half typed, never applied
-    const QString asking = note->text();
-    QSignalSpy spy(&pane, &RunPane::runStartChanged);
-
-    tick(regex);
-    QVERIFY(regex->isChecked()); // the box itself moves...
-    QCOMPARE(spy.size(), 0);     // ...and reports to nobody
-    tick(caseBox);
-    QVERIFY(caseBox->isChecked());
-    QCOMPARE(spy.size(), 0);
-
-    // The note is the whole of what a tick does, so it must still be asking: a box that
-    // changes nothing and says nothing would be a control that had stopped working.
-    QCOMPARE(note->text(), asking);
-    QCOMPARE(note->styleSheet(),
-             QStringLiteral("color: %1;").arg(warningColor(pane.palette()).name()));
-
-    // Apply is what emits, and it carries the boxes as they now stand.
-    auto *apply = pane.findChild<QPushButton *>(QStringLiteral("runApply"));
-    QVERIFY(apply);
-    apply->click();
-    QCOMPARE(spy.size(), 1);
-    const QList<QVariant> args = spy.takeFirst();
-    QCOMPARE(args.at(0).toString(), QStringLiteral("RUN START o"));
-    QVERIFY(args.at(1).toBool());
-    QVERIFY(args.at(2).toBool());
-}
-
-void TestRunPane::tickingABoxNeitherResplitsTheLogNorPersistsThePattern()
-{
-    // The damage the pane's Apply gate exists to prevent, driven through a real window:
-    // an unapplied pattern re-read over the whole log, and written into its settings
-    // node so that it outlives the session that never asked for it.
-    const QString path = m_dir.filePath(QStringLiteral("unapplied.log"));
-    QVERIFY(writeLog(path));
-
-    MainWindow w;
-    w.resize(1000, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    QVERIFY(w.openFile(path));
-    waitUntilIndexed(w);
-
-    Document *doc = documentOf(w);
-    auto *edit = w.findChild<QLineEdit *>(QStringLiteral("runStartPattern"));
-    auto *regex = w.findChild<QCheckBox *>(QStringLiteral("runStartRegex"));
-    auto *apply = w.findChild<QPushButton *>(QStringLiteral("runApply"));
-    auto *note = w.findChild<QLabel *>(QStringLiteral("runApplyNote"));
-    QVERIFY(doc && edit && regex && apply && note);
-    QCOMPARE(doc->runs().size(), 0);
-    QVERIFY(storedRunStart(path).isEmpty());
-
-    edit->setText(QStringLiteral("RUN START")); // typed, and NOT applied
-    const QString asking = note->text();
-
-    tick(regex);
-    QVERIFY(regex->isChecked());
-    QCOMPARE(doc->runs().size(), 0);              // the log was not re-read...
-    QVERIFY(storedRunStart(path).isEmpty());      // ...and nothing was written for it
-    QCOMPARE(note->text(), asking);               // ...and the pane still asks
-
-    // Pressing Apply is what does both, so neither is being reported missing because
-    // the wiring below the pane went with the connections.
-    apply->click();
-    QCOMPARE(doc->runs().size(), 4);              // preamble + three
-    QCOMPARE(storedRunStart(path), QStringLiteral("RUN START"));
-    QVERIFY(note->text() != asking);
-}
-
-void TestRunPane::tickingABoxLeavesAPinnedRunPinned()
-{
-    // A pinned run moves only when the user moves it (SPEC.md §3a). Applying a pattern
-    // re-detects and defaults back to the newest run, so a tick that applied one threw
-    // away the pin as well — silently, and for a gesture about something else.
-    const QString path = m_dir.filePath(QStringLiteral("pinned.log"));
-    QVERIFY(writeLog(path));
-
-    MainWindow w;
-    w.resize(1000, 700);
-    w.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&w));
-    QVERIFY(w.openFile(path));
-    waitUntilIndexed(w);
-
-    auto *edit = w.findChild<QLineEdit *>(QStringLiteral("runStartPattern"));
-    auto *caseBox = w.findChild<QCheckBox *>(QStringLiteral("runStartCase"));
-    auto *list = w.findChild<QListWidget *>(QStringLiteral("runList"));
-    QVERIFY(edit && caseBox && list);
-
-    edit->setText(QStringLiteral("RUN START"));
-    QTest::keyClick(edit, Qt::Key_Return); // Return applies, exactly as Apply does
-
-    Document *doc = documentOf(w);
-    QVERIFY(doc);
-    QCOMPARE(doc->runs().size(), 4);
-    list->setCurrentRow(RunPane::kFirstRunRow + 1); // pin run #1, which is not the last
-    QVERIFY(!doc->followingLastRun());
-    QCOMPARE(doc->selectedRun(), 1);
-
-    edit->setText(QStringLiteral("RUN START o")); // an edit the user has not applied
-    tick(caseBox);
-
-    QVERIFY(caseBox->isChecked());
-    QVERIFY(!doc->followingLastRun()); // the pin is still the user's
-    QCOMPARE(doc->selectedRun(), 1);
-    QCOMPARE(doc->runs().size(), 4);
-    QCOMPARE(list->currentRow(), RunPane::kFirstRunRow + 1);
-}
-
 void TestRunPane::withNoLogOpenTheListStillExplainsItself()
 {
     // The list keeps its italic "All runs" row with no document bound, so it reads as
-    // something to act on; the status line under the pattern field is what says there is
+    // something to act on; the description under the list is what says there is
     // nothing behind it, and it must not be the one thing that falls silent here.
     RunPane pane;
     pane.setDocument(nullptr);
@@ -674,6 +490,145 @@ void TestRunPane::withNoLogOpenTheListStillExplainsItself()
     QVERIFY(info);
     QVERIFY(!info->text().isEmpty());
     QCOMPARE(runList(pane)->count(), 1);
+}
+
+void TestRunPane::thePaneEditsNoPatternAndPointsAtPreferencesFromUnderTheList()
+{
+    // The run-start pattern is a setting of the log and is set in Preferences alone
+    // (SPEC.md §3a). What the pane keeps is the description of what is in force and a
+    // button to it — UNDER the list, since the list is what the pane is for.
+    Document doc;
+    QTemporaryFile file;
+    QVERIFY2(openLog(doc, file), qPrintable(doc.lastError()));
+
+    RunPane pane;
+    pane.setDocument(&doc);
+    pane.resize(360, 600);
+    pane.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pane));
+
+    // No editor of any kind: a second place to type the pattern is what was removed.
+    QVERIFY(pane.findChildren<QLineEdit *>().isEmpty());
+    QVERIFY(pane.findChildren<QCheckBox *>().isEmpty());
+    QCOMPARE(pane.findChildren<QPushButton *>().size(), 1);
+
+    QListWidget *list = runList(pane);
+    QLabel *info = label(pane, "runInfo");
+    auto *button = pane.findChild<QPushButton *>(QStringLiteral("runPreferences"));
+    QVERIFY(list && info && button);
+    QVERIFY(info->isVisible() && button->isVisible());
+
+    // Geometry and not text: the description and then the button, both below the list.
+    const auto topIn = [&pane](QWidget *w) { return w->mapTo(&pane, QPoint(0, 0)).y(); };
+    const int listBottom = topIn(list) + list->height();
+    QVERIFY2(topIn(info) >= listBottom,
+             qPrintable(QString("info at %1, list ends at %2").arg(topIn(info)).arg(listBottom)));
+    QVERIFY(topIn(button) >= topIn(info) + info->height());
+
+    QSignalSpy spy(&pane, &RunPane::preferencesRequested);
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(spy.size(), 1);
+
+    // ...and it is there with no log as well: the defaults carry a pattern too, and a
+    // disabled button would swallow the click with nothing to say why.
+    pane.setDocument(nullptr);
+    QVERIFY(button->isEnabled());
+    QTest::mouseClick(button, Qt::LeftButton);
+    QCOMPARE(spy.size(), 2);
+}
+
+void TestRunPane::theDescriptionNamesThePatternInForce()
+{
+    // The field that used to show the pattern is gone, so the line under the list has to
+    // say what the runs were split at — "4 runs" alone does not.
+    Document doc;
+    QTemporaryFile file;
+    QVERIFY2(openLog(doc, file), qPrintable(doc.lastError()));
+
+    RunPane pane;
+    pane.setDocument(&doc);
+    QLabel *info = label(pane, "runInfo");
+    QVERIFY(info);
+    QVERIFY2(info->text().contains(QStringLiteral("RUN START")), qPrintable(info->text()));
+
+    // The pattern is the user's text and is shown as typed, never as markup.
+    QCOMPARE(info->textFormat(), Qt::PlainText);
+
+    // ...and it follows the matcher, so a pattern changed elsewhere is what it says.
+    doc.setRunStart(QStringLiteral("<nothing here>"), false, Qt::CaseInsensitive);
+    pane.refresh();
+    QVERIFY2(info->text().contains(QStringLiteral("<nothing here>")), qPrintable(info->text()));
+
+    doc.setRunStart(QString(), false, Qt::CaseInsensitive);
+    pane.refresh();
+    QVERIFY(!info->text().contains(QStringLiteral("<nothing here>")));
+    QVERIFY(!info->text().isEmpty());
+}
+
+void TestRunPane::theButtonOpensPreferencesWithTheKeyboardInTheRunStartField()
+{
+    const QString path = m_dir.filePath(QStringLiteral("reveal.log"));
+    QVERIFY(writeLog(path));
+
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(w.openFile(path));
+    waitUntilIndexed(w);
+
+    const RunSplittingResult r =
+        setRunStartThroughPreferences(w, QString(), /*accept=*/false);
+    QVERIFY2(r.otherModal.isEmpty(), qPrintable(r.otherModal));
+    QVERIFY(r.sawDialog);
+    QVERIFY(r.focusWasInTheField);
+
+    // Cancelled: nothing was stored and nothing was split.
+    Document *doc = documentOf(w);
+    QVERIFY(doc);
+    QCOMPARE(doc->runs().size(), 0);
+    QVERIFY(storedRunStart(path).isEmpty());
+}
+
+void TestRunPane::settingTheRunStartInPreferencesResplitsTheOpenLog()
+{
+    // Preferences is the only place the pattern is set, so OK there has to re-split the
+    // log in front — MainWindow::applySettings() diffed only the format fields, and a
+    // change to the pattern alone was stored and left the open log split the old way
+    // until it was next opened.
+    const QString path = m_dir.filePath(QStringLiteral("resplit.log"));
+    QVERIFY(writeLog(path));
+
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(w.openFile(path));
+    waitUntilIndexed(w);
+
+    Document *doc = documentOf(w);
+    auto *list = w.findChild<QListWidget *>(QStringLiteral("runList"));
+    auto *info = w.findChild<QLabel *>(QStringLiteral("runInfo"));
+    QVERIFY(doc && list && info);
+    QCOMPARE(doc->runs().size(), 0);
+
+    const RunSplittingResult r = setRunStartThroughPreferences(w, QStringLiteral("RUN START"));
+    QVERIFY2(r.otherModal.isEmpty(), qPrintable(r.otherModal));
+    QVERIFY(r.sawDialog);
+
+    QCOMPARE(documentOf(w), doc);    // the same document, not a reopen
+    QCOMPARE(doc->runs().size(), 4); // preamble + three
+    QCOMPARE(list->count(), RunPane::kFirstRunRow + 4);
+    QVERIFY(info->text().contains(QStringLiteral("RUN START")));
+    QCOMPARE(storedRunStart(path), QStringLiteral("RUN START"));
+    // A new split starts on the newest run, following it.
+    QVERIFY(doc->followingLastRun());
+    QCOMPARE(list->currentRow(), RunPane::kFirstRunRow + 3);
+
+    // And back: clearing it in Preferences is the whole file again.
+    setRunStartThroughPreferences(w, QString());
+    QCOMPARE(doc->runs().size(), 0);
+    QCOMPARE(list->count(), 1);
 }
 
 // The pane's own reading of a run: what the three lines are built from. Asserted at the
@@ -977,7 +932,7 @@ void TestRunPane::theRowsAlternateInABandThatIsVisibleOnThisTheme()
 
 int main(int argc, char *argv[])
 {
-    // The three Apply-gate cases build a real MainWindow, which restores a session and
+    // The window-level cases build a real MainWindow, which restores a session and
     // reads and writes logsettings.json — so every persistent store is isolated under a
     // throwaway config home, exactly as tst_lastrun and tst_sessiongui do. Without it
     // these cases would open the developer's own tabs and rewrite their settings tree.

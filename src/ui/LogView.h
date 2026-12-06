@@ -435,6 +435,15 @@ public:
     // fraction of the bar's height IS where the thumb showing that record starts, which
     // is what DensityScrollBar places its marks by.
     qreal scrollFractionOfRow(int r) const;
+    // The same fraction for a scroll LINE rather than a record's first line. The one
+    // division both the marks and the scrollbar's centre line go through, so a mark and
+    // the line that is level with it cannot be placed by two arithmetics that disagree
+    // by a rounding.
+    qreal scrollFractionOfLine(qint64 line) const;
+    // How many lines below the top of the viewport its middle pixel falls — the same
+    // arithmetic hit-testing uses, so the line this names is the one PAINTED under the
+    // middle of the view. DensityScrollBar's centre line is drawn at that line.
+    int viewportCentreLineOffset() const;
 
     // --- Pure geometry mapping (public for unit tests; no widget state) ---------
     // These express the exact-mode line<->record mapping with the selected record's

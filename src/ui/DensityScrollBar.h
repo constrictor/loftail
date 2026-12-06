@@ -57,6 +57,11 @@ class LogView;
 // error being the bar removed two of, arriving from the one direction being the bar
 // does not answer by itself.
 //
+// The thumb carries a CENTRE LINE, level with the middle of the viewport, so a mark can
+// be read against what is on screen: a mark on the line is the record in the middle of
+// the view. It is placed through the very division and truncation the marks are, which
+// is what makes that true to the pixel rather than to within a few of them.
+//
 // A navigation aid, not a chart (SPEC.md §11 rules out charts and statistics, and this
 // counts nothing and reports no quantity): it says "there is an ERROR two thirds of the
 // way down" and lets the reader click on it.
@@ -122,7 +127,18 @@ public:
     // Where the thumb is drawn, in this widget's coordinates. Public because the one
     // claim the design turns on — a mark sits where the thumb that shows that record
     // goes — is only checkable against it.
+    //
+    // Where kMinThumbPx stretches it, the stretch is split EQUALLY above and below the
+    // band the viewport really shows, so the centre line stays at the thumb's centre.
+    // Anchored at its top instead, a floored thumb's middle sits several pixels below
+    // what the reader is actually looking at on every long log.
     QRect thumbRect() const;
+    // The row of the thumb's centre line: level with the line painted under the middle
+    // of the viewport, placed through LogView::scrollFractionOfLine and truncated
+    // exactly as a mark's top is (bandOf), so the mark of the record in the middle of
+    // the view is the one the line crosses — on the same pixel, not merely near it.
+    // Public for the same reason thumbRect() is.
+    int centreLineY() const;
     // Where the marks of one highlight rule are drawn, and where a find match is. Null
     // when that rule has nothing in this log (a colour with no records gets no width) or
     // when Find is not armed. Public because the columns are the answer to "a lone mark
@@ -215,10 +231,16 @@ private:
     // The scroll range as the thumb geometry sees it: total lines, which is
     // (maximum - minimum) + pageStep, never less than 1.
     qint64 spanLines() const;
-    // Scroll so that the thumb's TOP lands at `topPx`. Goes through setSliderPosition,
-    // which is what makes this the user scrolling — follow detaches here exactly as it
-    // does on any other scrollbar drag.
-    void scrollToThumbTop(int topPx);
+    // The EXACT band the viewport shows, in track pixels from the track's top: before
+    // any kMinThumbPx floor, and so not necessarily where the thumb is drawn.
+    qreal exactThumbTopF() const;
+    qreal exactThumbHeightF() const;
+    // Scroll so that the exact band's top lands at `topPx` (widget coordinates). It
+    // inverts exactThumbTopF and NOT the drawn top: the drawn thumb is padded around the
+    // exact band and clamped at both ends, so inverting it would make a grab jump by the
+    // padding. Goes through setSliderPosition, which is what makes this the user
+    // scrolling — follow detaches here exactly as it does on any other scrollbar drag.
+    void scrollToExactTop(qreal topPx);
 
     LogView        *m_view = nullptr;
     const Document *m_document = nullptr;
@@ -227,8 +249,9 @@ private:
     QTimer   *m_scanTimer = nullptr;
     // Set between a press and its release. QScrollBar's own press handling is bypassed
     // for the left button: on a minimap a click means "go there", not "page down".
-    bool m_dragging = false;
-    int  m_dragOffset = 0;
+    bool  m_dragging = false;
+    // From the pointer to the EXACT band's top (see scrollToExactTop), not the drawn one.
+    qreal m_dragOffset = 0;
 };
 
 } // namespace loftail

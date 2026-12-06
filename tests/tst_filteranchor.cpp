@@ -31,6 +31,7 @@
 #include <QTemporaryDir>
 
 #include "ConfigReset.h"
+#include "RunSplitting.h"
 #include "Document.h"
 #include "DocumentContext.h"
 #include "DocumentView.h"
@@ -339,11 +340,11 @@ void TestFilterAnchor::pickingAnEarlierRunStillLandsAtItsEnd()
     QVERIFY(v);
     Document *doc = v->context()->doc.get();
 
-    // Split the file into runs through the pane's own control, which is what a user has.
-    auto *pattern = w.findChild<QLineEdit *>(QStringLiteral("runStartPattern"));
-    QVERIFY(pattern);
-    pattern->setText(QStringLiteral("Starting up"));
-    QTest::keyClick(pattern, Qt::Key_Return);
+    // Split the file into runs through Preferences, which is the route a user has.
+    const RunSplittingResult split =
+        setRunStartThroughPreferences(w, QStringLiteral("Starting up"));
+    QVERIFY2(split.otherModal.isEmpty(), qPrintable(split.otherModal));
+    QVERIFY(split.sawDialog);
     QCOMPARE(doc->runs().size(), 2);
 
     LogView *log = v->logView();
