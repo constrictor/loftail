@@ -5292,6 +5292,12 @@ void TestLogView::aRecordAsLongAsItsColumnFitsIsDrawnWholeAndSoAreTheOnesJustPas
     view.setWrapMode(LogView::WrapMode::AlwaysOn);
     putMessageOriginAt(view, kAvail);
     settleRemeasure();
+    // The estimator follows a column resize on a 120 ms debounce, and one apply can move the
+    // geometry enough to restart it, so a fixed sleep is not a promise that it has caught up:
+    // the macOS leg twice found it a pixel behind (399 against 400) at the assertion below.
+    // Wait for the condition itself, and only then measure — a measurement taken at the old
+    // width is dropped the moment the late apply re-keys the cache.
+    QTRY_COMPARE_WITH_TIMEOUT(view.estimatedGeometry().wrapWidth(), view.messageWrapWidth(), 5000);
     view.measureBlockOfRecord(0);
 
     // The setup is the one the lengths were computed against.
